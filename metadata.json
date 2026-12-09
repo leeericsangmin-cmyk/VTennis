@@ -1,0 +1,8 @@
+{
+  "name": "Courtline Ver 2",
+  "description": "Minimal court-level tactical tennis game with AI scouting reports, favorite play film, fast serve-return reactions, and rally dictation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

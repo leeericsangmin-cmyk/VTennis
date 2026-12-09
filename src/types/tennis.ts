@@ -1,0 +1,190 @@
+export type ServeZone = 'down_the_t' | 'middle' | 'out_wide';
+
+export type ShotDirection = 'crosscourt' | 'middle' | 'down_the_line' | 'inside_out' | 'inside_in';
+
+export type GroundstrokeType =
+  | 'forehand_topspin'
+  | 'forehand_flat'
+  | 'backhand_drive'
+  | 'backhand_slice';
+
+export type TacticStyle = 'fast' | 'slow';
+
+export type ReturnPosition = 'up' | 'standard' | 'deep';
+
+export type ServeStrategy = 'baseline' | 'serve_volley';
+
+export type ShotDepth = 'short' | 'mid' | 'long';
+
+export type ShotSpeedBucket = 'slow' | 'medium' | 'fast';
+
+export type PlayExecutionType =
+  | 'Heavy Topspin'
+  | 'Flat Drive'
+  | 'Skidding Slice'
+  | 'Deep Loop'
+  | 'Sharp Angle'
+  | 'Low Chip'
+  | 'Net Volley'
+  | 'Drop Volley'
+  | 'Lob'
+  | 'Overhead Smash';
+
+export type CourtSide = 'deuce' | 'ad';
+
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface PlayShotKeyframe {
+  actor: 'ai' | 'player';
+  label: string;
+  detail: string;
+  start: Vec3;
+  bounce: Vec3;
+  end: Vec3;
+  peakHeight: number;
+  durationMs: number;
+  speedMph: number;
+  isServe?: boolean;
+}
+
+export interface FavoritePlay {
+  id: string;
+  title: string;
+  summary: string;
+  courtSide: CourtSide;
+  patternTag: string;
+  aiStartX: number;
+  playerStartX: number;
+  shots: PlayShotKeyframe[];
+}
+
+export interface AIOpponentProfile {
+  id: string;
+  name: string;
+  archetype: string;
+  handedness: 'Right-handed' | 'Left-handed';
+  rankLabel: string;
+  surfaceNote: string;
+  scoutingSummary: string;
+  avgFirstServeMph: number;
+  serveTendency: Record<ServeZone, number>;
+  groundstrokeLikelihood: Record<GroundstrokeType, number>;
+  directionLikelihood: Record<ShotDirection, number>;
+  favoritePlays: FavoritePlay[];
+}
+
+export type ShotContextKind = 'serve' | 'return' | 'groundstroke' | 'volley';
+
+export interface RandomizedShotOutcome {
+  direction: ShotDirection | ServeZone;
+  depth: ShotDepth;
+  speedBucket: ShotSpeedBucket;
+  speedMph: number;
+  postBounceSpeedMph?: number;
+  postBounceTimeMs?: number;
+  playType: PlayExecutionType;
+  tactic?: TacticStyle;
+  errorChancePct?: number;
+  isWinner: boolean;
+  isError: boolean;
+}
+
+export type MatchPhase =
+  | 'POINT_CONFIRM'
+  | 'DIRECTION_CONFIRM'
+  | 'READY_COUNTDOWN'
+  | 'POINT_READY'
+  | 'AI_SERVE_TOSS'
+  | 'AI_SERVE_REACT'
+  | 'PLAYER_SERVE_CHOOSE'
+  | 'BALL_IN_FLIGHT'
+  | 'PLAYER_DICTATE'
+  | 'PLAYER_ANTICIPATE'
+  | 'POINT_OVER'
+  | 'MATCH_OVER';
+
+export interface ActiveBallFlight {
+  actor: 'ai' | 'player';
+  start: Vec3;
+  bounce: Vec3;
+  end: Vec3;
+  peakHeight: number;
+  elapsedMs: number;
+  durationMs: number;
+  bounceTimeMs: number;
+  postBounceTimeMs?: number;
+  postBounceSpeedMph?: number;
+  dragFactor: number;
+  isServe: boolean;
+  isVolley?: boolean;
+  isDropVolley?: boolean;
+  isPassingShot?: boolean;
+  isLob?: boolean;
+  noBounce?: boolean;
+  hasBounced: boolean;
+  speedMph: number;
+  label: string;
+}
+
+export type PlayerStrokeStance =
+  | 'standard_forehand'
+  | 'standard_backhand'
+  | 'inside_forehand'
+  | 'inside_backhand'
+  | 'net_volley';
+
+export interface PlayerStanceDecision {
+  stance: PlayerStrokeStance;
+  movedAroundBall: boolean;
+  isRare: boolean;
+  label: string;
+  movementNote: string;
+  availableDirections: [ShotDirection, ShotDirection, ShotDirection];
+  ballStrikeX: number;
+  playerPosX: number;
+  playerPosZ: number;
+}
+
+export interface CourtRenderState {
+  ball: Vec3 | null;
+  ballTrail: Vec3[];
+  bounceMark: { x: number; z: number; ageMs: number } | null;
+  aiPos: { x: number; z: number };
+  playerPos: { x: number; z: number };
+  playerStrikeX?: number;
+  aiSwingProgress: number; // 0..1
+  playerSwingProgress: number; // 0..1
+  aiTossBall: Vec3 | null;
+  courtSide: CourtSide;
+  aiHandedness?: 'Right-handed' | 'Left-handed';
+  highlightServeZones?: boolean;
+  previewServeZones?: boolean;
+  activeServeTarget?: ServeZone | null;
+  highlightDirection?: ShotDirection | null;
+  previewDirections?: ShotDirection[];
+  highlightMode?: 'dictate' | 'anticipate' | 'serve_player' | null;
+  serveReturnSide?: CourtSide;
+  isDictating?: boolean;
+  cameraFocus?: { x: number; z: number };
+  followCamera?: boolean;
+}
+
+export interface PointLogEntry {
+  shotNumber: number;
+  actor: 'AI' | 'You';
+  summary: string;
+  meta: string;
+}
+
+export interface MatchScore {
+  playerGames: number;
+  aiGames: number;
+  playerPoints: number;
+  aiPoints: number;
+  server: 'ai' | 'player';
+  gamesToWin: number;
+}
