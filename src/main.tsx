@@ -21,7 +21,11 @@ let swRegistered = false;
 function ensureServiceWorkerRegistered() {
   if (swRegistered || isAppLocked()) return;
   swRegistered = true;
-  registerSW({ immediate: true });
+  try {
+    registerSW({ immediate: true });
+  } catch {
+    swRegistered = false;
+  }
 }
 
 registerSWRegistrationCallback(ensureServiceWorkerRegistered);
