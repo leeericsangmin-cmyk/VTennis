@@ -1,4 +1,4 @@
-import type { PlayExecutionType, Vec3 } from '../types/tennis';
+import type { CameraMode, PlayExecutionType, Vec3 } from '../types/tennis';
 
 // ITF Regulation Tennis Court dimensions (meters)
 export const COURT = {
@@ -14,6 +14,7 @@ export const COURT = {
 } as const;
 
 const MPH_TO_MPS = 0.44704;
+const NEAR_CLIP_Z = 0.35;
 
 export interface CameraConfig {
   pos: Vec3;
@@ -34,6 +35,12 @@ export interface ProjectedPoint {
   scale: number;
   depth: number;
   visible: boolean;
+}
+
+export interface CourtProjector {
+  (p: Vec3): ProjectedPoint;
+  segment: (a: Vec3, b: Vec3) => [ProjectedPoint, ProjectedPoint] | null;
+  polygon: (points: Vec3[]) => ProjectedPoint[] | null;
 }
 
 function normalize(v: Vec3): Vec3 {
@@ -58,109 +65,216 @@ export function createProjector(
   height: number,
   camera: CameraConfig = COURT_LEVEL_CAMERA,
   cameraFocus?: { x: number; z: number },
-  followCamera = false
-) {
+  followCamera = false,
+  cameraMode?: CameraMode,
+  cameraLookX = 0
+): CourtProjector {
   const safeW = Math.max(1, width);
   const safeH = Math.max(1, height);
   const aspect = safeW / safeH;
 
-  // Gently adjust elevation on narrower viewports while keeping the court large and centered
-  const portraitFactor = Math.max(0, Math.min(1, (1.35 - aspect) / 0.65));
+  const resolvedMode: CameraMode = cameraMode ?? (followCamera ? 'follow' : 'fixed');
+  const isFirstPerson = resolvedMode === 'first_person';
+  const isFollow = resolvedMode === 'follow';
 
-  const focusX = followCamera && cameraFocus ? Math.max(-3.6, Math.min(3.6, cameraFocus.x)) : 0;
-  const focusZ = followCamera && cameraFocus ? Math.max(-1.2, Math.min(4.6, cameraFocus.z)) : 0;
-
-  // Orbital player-follow pan: camera shifts behind the player while angling gently toward court center
-  // so both the player and the opposite sideline / opponent stay dynamically framed.
-  const effectivePos: Vec3 = {
-    x: camera.pos.x + focusX * 0.72,
-    y: camera.pos.y + portraitFactor * 0.65 - Math.max(0, focusZ) * 0.14,
-    z: camera.pos.z - portraitFactor * 0.65 + focusZ * 0.82,
-  };
-  const effectiveLookAt: Vec3 = {
-    x: camera.lookAt.x + focusX * 0.44,
-    y: camera.lookAt.y,
-    z: camera.lookAt.z + focusZ * 0.52,
-  };
-
-  const forward = normalize({
-    x: effectiveLookAt.x - effectivePos.x,
-    y: effectiveLookAt.y - effectivePos.y,
-    z: effectiveLookAt.z - effectivePos.z,
-  });
-
-  const worldUp: Vec3 = { x: 0, y: 1, z: 0 };
-  const right = normalize(cross(worldUp, forward));
-  const up = cross(forward, right);
-
-  const fovRad = (camera.fovDeg * Math.PI) / 180;
-  const verticalFocalLength = (safeH * 0.5) / Math.tan(fovRad * 0.5);
-
-  // When follow-camera is enabled, we can zoom in comfortably (~25% larger court & players on mobile)
-  // because the camera tracks wide lateral runs and net approaches dynamically.
-  const nearRefZ = Math.min(-5.8, -12.4 + Math.max(0, focusZ) * 0.72);
-  const nearRefRel: Vec3 = {
-    x: effectiveLookAt.x - effectivePos.x,
-    y: -effectivePos.y,
-    z: nearRefZ - effectivePos.z,
-  };
-  const nearCamZ = Math.max(4, dot(nearRefRel, forward));
-  const targetHalfWidth = followCamera ? 5.15 : 6.45;
-  const horizontalFocalLength = (safeW * 0.485 * nearCamZ) / targetHalfWidth;
-
-  // Measure vertical angular span from far player headroom to near returner feet
-  // so the playable court is mathematically centered vertically in every aspect ratio.
-  const farTopRel: Vec3 = {
-    x: effectiveLookAt.x - effectivePos.x,
-    y: 2.15 - effectivePos.y,
-    z: 12.1 - effectivePos.z,
-  };
-  const nearBotZ = Math.min(-6.0, -13.1 + Math.max(0, focusZ) * 0.75);
-  const nearBotRel: Vec3 = {
-    x: effectiveLookAt.x - effectivePos.x,
-    y: -effectivePos.y,
-    z: nearBotZ - effectivePos.z,
-  };
-
-  const farTopCamZ = Math.max(4, dot(farTopRel, forward));
-  const farTopNormY = dot(farTopRel, up) / farTopCamZ;
-
-  const nearBotCamZ = Math.max(3, dot(nearBotRel, forward));
-  const nearBotNormY = dot(nearBotRel, up) / nearBotCamZ;
-
-  const spanNormY = Math.max(0.25, farTopNormY - nearBotNormY);
-  const maxSpanFocal = (safeH * 0.78) / spanNormY;
-
-  const focalLength = Math.min(verticalFocalLength, horizontalFocalLength, maxSpanFocal);
-
+  let effectivePos: Vec3;
+  let effectiveLookAt: Vec3;
+  let focalLength: number;
   const cx = safeW * 0.5;
-  const midNormY = (farTopNormY + nearBotNormY) * 0.5;
-  const cy = safeH * 0.51 + midNormY * focalLength;
+  let cy: number;
+  let forward: Vec3;
+  let right: Vec3;
+  let up: Vec3;
 
-  return function project(p: Vec3): ProjectedPoint {
+  if (isFirstPerson) {
+    // True eye-level first-person perspective anchored directly at the player's court position
+    const portraitFactor = Math.max(0, Math.min(1, (1.25 - aspect) / 0.65));
+    const eyeX = cameraFocus ? Math.max(-6.4, Math.min(6.4, cameraFocus.x)) : 0;
+    const eyeZ = cameraFocus ? Math.max(-14.6, Math.min(-1.7, cameraFocus.z)) : -11.95;
+    const eyeY = 1.72 + portraitFactor * 0.2;
+
+    effectivePos = {
+      x: eyeX,
+      y: eyeY,
+      z: eyeZ - 0.32,
+    };
+
+    const clampedLookX = Math.max(-3.6, Math.min(3.6, cameraLookX));
+    effectiveLookAt = {
+      x: clampedLookX,
+      y: 0.72,
+      z: Math.max(eyeZ + 11.5, 9.8),
+    };
+
+    forward = normalize({
+      x: effectiveLookAt.x - effectivePos.x,
+      y: effectiveLookAt.y - effectivePos.y,
+      z: effectiveLookAt.z - effectivePos.z,
+    });
+    const worldUp: Vec3 = { x: 0, y: 1, z: 0 };
+    right = normalize(cross(worldUp, forward));
+    up = cross(forward, right);
+
+    // Wide human peripheral field of view (gently expanded on narrow portrait screens so sidelines stay clear)
+    const fovDeg = 58 + portraitFactor * 14;
+    const fovRad = (fovDeg * Math.PI) / 180;
+    const verticalFocalLength = (safeH * 0.5) / Math.tan(fovRad * 0.5);
+
+    // Ensure far court width stays comfortably framed on narrow portrait devices
+    const netRefDist = Math.max(7.2, -effectivePos.z);
+    const horizontalCapFocal = (safeW * 0.47 * netRefDist) / 5.75;
+    focalLength = Math.min(verticalFocalLength, horizontalCapFocal);
+    cy = safeH * 0.47;
+  } else {
+    // Gently adjust elevation on narrower viewports while keeping the court large and centered
+    const portraitFactor = Math.max(0, Math.min(1, (1.35 - aspect) / 0.65));
+
+    const focusX = isFollow && cameraFocus ? Math.max(-3.6, Math.min(3.6, cameraFocus.x)) : 0;
+    const focusZ = isFollow && cameraFocus ? Math.max(-1.2, Math.min(4.6, cameraFocus.z)) : 0;
+
+    // Orbital player-follow pan: camera shifts behind the player while angling gently toward court center
+    // so both the player and the opposite sideline / opponent stay dynamically framed.
+    effectivePos = {
+      x: camera.pos.x + focusX * 0.72,
+      y: camera.pos.y + portraitFactor * 0.65 - Math.max(0, focusZ) * 0.14,
+      z: camera.pos.z - portraitFactor * 0.65 + focusZ * 0.82,
+    };
+    effectiveLookAt = {
+      x: camera.lookAt.x + focusX * 0.44,
+      y: camera.lookAt.y,
+      z: camera.lookAt.z + focusZ * 0.52,
+    };
+
+    forward = normalize({
+      x: effectiveLookAt.x - effectivePos.x,
+      y: effectiveLookAt.y - effectivePos.y,
+      z: effectiveLookAt.z - effectivePos.z,
+    });
+
+    const worldUp: Vec3 = { x: 0, y: 1, z: 0 };
+    right = normalize(cross(worldUp, forward));
+    up = cross(forward, right);
+
+    const fovRad = (camera.fovDeg * Math.PI) / 180;
+    const verticalFocalLength = (safeH * 0.5) / Math.tan(fovRad * 0.5);
+
+    // When follow-camera is enabled, we can zoom in comfortably (~25% larger court & players on mobile)
+    // because the camera tracks wide lateral runs and net approaches dynamically.
+    const nearRefZ = Math.min(-5.8, -12.4 + Math.max(0, focusZ) * 0.72);
+    const nearRefRel: Vec3 = {
+      x: effectiveLookAt.x - effectivePos.x,
+      y: -effectivePos.y,
+      z: nearRefZ - effectivePos.z,
+    };
+    const nearCamZ = Math.max(4, dot(nearRefRel, forward));
+    const targetHalfWidth = isFollow ? 5.15 : 6.45;
+    const horizontalFocalLength = (safeW * 0.485 * nearCamZ) / targetHalfWidth;
+
+    // Measure vertical angular span from far player headroom to near returner feet
+    // so the playable court is mathematically centered vertically in every aspect ratio.
+    const farTopRel: Vec3 = {
+      x: effectiveLookAt.x - effectivePos.x,
+      y: 2.15 - effectivePos.y,
+      z: 12.1 - effectivePos.z,
+    };
+    const nearBotZ = Math.min(-6.0, -13.1 + Math.max(0, focusZ) * 0.75);
+    const nearBotRel: Vec3 = {
+      x: effectiveLookAt.x - effectivePos.x,
+      y: -effectivePos.y,
+      z: nearBotZ - effectivePos.z,
+    };
+
+    const farTopCamZ = Math.max(4, dot(farTopRel, forward));
+    const farTopNormY = dot(farTopRel, up) / farTopCamZ;
+
+    const nearBotCamZ = Math.max(3, dot(nearBotRel, forward));
+    const nearBotNormY = dot(nearBotRel, up) / nearBotCamZ;
+
+    const spanNormY = Math.max(0.25, farTopNormY - nearBotNormY);
+    const maxSpanFocal = (safeH * 0.78) / spanNormY;
+
+    focalLength = Math.min(verticalFocalLength, horizontalFocalLength, maxSpanFocal);
+
+    const midNormY = (farTopNormY + nearBotNormY) * 0.5;
+    cy = safeH * 0.51 + midNormY * focalLength;
+  }
+
+  const toCameraSpace = (p: Vec3): Vec3 => {
     const rel: Vec3 = {
       x: p.x - effectivePos.x,
       y: p.y - effectivePos.y,
       z: p.z - effectivePos.z,
     };
-
-    const camZ = dot(rel, forward);
-    if (camZ <= 0.4) {
-      return { x: cx, y: cy, scale: 0, depth: camZ, visible: false };
-    }
-
-    const camX = dot(rel, right);
-    const camY = dot(rel, up);
-
-    const scale = focalLength / camZ;
     return {
-      x: cx + camX * scale,
-      y: cy - camY * scale,
+      x: dot(rel, right),
+      y: dot(rel, up),
+      z: dot(rel, forward),
+    };
+  };
+
+  const projectCameraPoint = (c: Vec3): ProjectedPoint => {
+    const scale = focalLength / c.z;
+    return {
+      x: cx + c.x * scale,
+      y: cy - c.y * scale,
       scale,
-      depth: camZ,
+      depth: c.z,
       visible: true,
     };
   };
+
+  const intersectNear = (a: Vec3, b: Vec3): Vec3 => {
+    const denom = b.z - a.z;
+    const t = Math.abs(denom) < 1e-6 ? 0 : (NEAR_CLIP_Z - a.z) / denom;
+    return {
+      x: a.x + (b.x - a.x) * t,
+      y: a.y + (b.y - a.y) * t,
+      z: NEAR_CLIP_Z,
+    };
+  };
+
+  const project = ((p: Vec3): ProjectedPoint => {
+    const c = toCameraSpace(p);
+    if (c.z <= NEAR_CLIP_Z) {
+      return { x: cx, y: cy, scale: 0, depth: c.z, visible: false };
+    }
+    return projectCameraPoint(c);
+  }) as CourtProjector;
+
+  project.segment = (a: Vec3, b: Vec3): [ProjectedPoint, ProjectedPoint] | null => {
+    let ca = toCameraSpace(a);
+    let cb = toCameraSpace(b);
+    const aIn = ca.z >= NEAR_CLIP_Z;
+    const bIn = cb.z >= NEAR_CLIP_Z;
+    if (!aIn && !bIn) return null;
+    if (!aIn) ca = intersectNear(ca, cb);
+    if (!bIn) cb = intersectNear(cb, ca);
+    return [projectCameraPoint(ca), projectCameraPoint(cb)];
+  };
+
+  project.polygon = (points: Vec3[]): ProjectedPoint[] | null => {
+    if (points.length < 3) return null;
+    const camPts = points.map(toCameraSpace);
+    const clipped: Vec3[] = [];
+    for (let i = 0; i < camPts.length; i++) {
+      const cur = camPts[i];
+      const next = camPts[(i + 1) % camPts.length];
+      const curIn = cur.z >= NEAR_CLIP_Z;
+      const nextIn = next.z >= NEAR_CLIP_Z;
+      if (curIn && nextIn) {
+        clipped.push(next);
+      } else if (curIn && !nextIn) {
+        clipped.push(intersectNear(cur, next));
+      } else if (!curIn && nextIn) {
+        clipped.push(intersectNear(cur, next));
+        clipped.push(next);
+      }
+    }
+    if (clipped.length < 3) return null;
+    return clipped.map(projectCameraPoint);
+  };
+
+  return project;
 }
 
 export interface ShotPhysicsResult {

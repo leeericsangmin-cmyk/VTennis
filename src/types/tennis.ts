@@ -149,6 +149,8 @@ export interface PlayerStanceDecision {
   playerPosZ: number;
 }
 
+export type CameraMode = 'follow' | 'first_person' | 'fixed';
+
 export interface CourtRenderState {
   ball: Vec3 | null;
   ballTrail: Vec3[];
@@ -171,6 +173,8 @@ export interface CourtRenderState {
   isDictating?: boolean;
   cameraFocus?: { x: number; z: number };
   followCamera?: boolean;
+  cameraMode?: CameraMode;
+  cameraLookX?: number;
 }
 
 export interface PointLogEntry {

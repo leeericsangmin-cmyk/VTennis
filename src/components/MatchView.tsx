@@ -6,10 +6,11 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { ArrowLeft, Focus, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, Eye, Focus, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import type {
   ActiveBallFlight,
   AIOpponentProfile,
+  CameraMode,
   CourtSide,
   MatchPhase,
   MatchScore,
@@ -84,6 +85,7 @@ const READY_DURATION_MS = 340;
 const READY_COUNTDOWN_MS = 3000;
 const SECOND_SERVE_DELAY_MS = 2500;
 const THUMB_ALIGN_STORAGE_KEY = 'vtennis_thumb_align';
+const CAMERA_MODE_STORAGE_KEY = 'vtennis_camera_mode';
 type ThumbAlign = 'left' | 'center' | 'right';
 type VolleyWinPattern = 'too_far' | 'drop_volley' | 'lob_smash' | 'counter_pass_far';
 
@@ -120,6 +122,16 @@ function readSavedThumbAlign(): ThumbAlign {
     // Ignore storage access failures
   }
   return 'right';
+}
+
+function readSavedCameraMode(): CameraMode {
+  try {
+    const raw = window.localStorage.getItem(CAMERA_MODE_STORAGE_KEY);
+    if (raw === 'follow' || raw === 'first_person' || raw === 'fixed') return raw;
+  } catch {
+    // Ignore storage access failures
+  }
+  return 'follow';
 }
 
 function makeInstantPress(handler: () => void, enabled = true) {
@@ -278,7 +290,7 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
   const [returnPosition, setReturnPosition] = useState<ReturnPosition>('standard');
   const [dictateShotKind, setDictateShotKind] = useState<'return' | 'groundstroke' | 'volley'>('groundstroke');
   const [muted, setMuted] = useState(false);
-  const [followCamera, setFollowCamera] = useState(true);
+  const [cameraMode, setCameraMode] = useState<CameraMode>(() => readSavedCameraMode());
   const [thumbAlign, setThumbAlign] = useState<ThumbAlign>(() => readSavedThumbAlign());
 
   const handleSelectThumbAlign = useCallback((align: ThumbAlign) => {
@@ -355,8 +367,12 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
 
   const aiSwingRef = useRef(0);
   const playerSwingRef = useRef(0);
-  const followCameraRef = useRef(true);
-  const cameraFocusRef = useRef({ x: 0, z: 0 });
+  const cameraModeRef = useRef<CameraMode>(cameraMode);
+  const cameraFocusRef = useRef({
+    x: cameraMode === 'first_person' ? RETURN_START_X_ABS : 0,
+    z: cameraMode === 'first_person' ? RETURN_Z_STANDARD : 0,
+  });
+  const cameraLookXRef = useRef(0);
   const aiTossElapsedRef = useRef(0);
   const readyElapsedRef = useRef(0);
 
@@ -413,10 +429,28 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
   const netExchangeCountRef = useRef<number>(0);
   const lastShotWasPassingAttemptRef = useRef<boolean>(false);
 
-  const toggleFollowCamera = useCallback(() => {
-    setFollowCamera((prev) => {
-      const next = !prev;
-      followCameraRef.current = next;
+  const cycleCameraMode = useCallback(() => {
+    setCameraMode((prev) => {
+      const next: CameraMode =
+        prev === 'follow' ? 'first_person' : prev === 'first_person' ? 'fixed' : 'follow';
+      cameraModeRef.current = next;
+      if (next === 'first_person') {
+        cameraFocusRef.current.x = playerPosRef.current.x;
+        cameraFocusRef.current.z = playerPosRef.current.z;
+        cameraLookXRef.current = aiPosRef.current.x * 0.3;
+      } else if (next === 'fixed') {
+        cameraFocusRef.current.x = 0;
+        cameraFocusRef.current.z = 0;
+        cameraLookXRef.current = 0;
+      } else {
+        cameraFocusRef.current.x = playerPosRef.current.x * 0.5;
+        cameraFocusRef.current.z = Math.max(-1.0, Math.min(4.2, (playerPosRef.current.z + 11.6) * 0.42));
+      }
+      try {
+        window.localStorage.setItem(CAMERA_MODE_STORAGE_KEY, next);
+      } catch {
+        // Ignore storage write failures
+      }
       return next;
     });
   }, []);
@@ -3705,31 +3739,59 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
         }
       }
 
-      // Smooth dynamic player-follow camera tracking (glides with the player on every point)
+      // Smooth dynamic camera tracking (Follow Cam, First-Person POV, or Fixed Cam)
+      const activeCamMode = cameraModeRef.current;
       const isStaticOverview = curPhase === 'POINT_CONFIRM' || curPhase === 'MATCH_OVER';
       const isReviewingPaths = curPhase === 'DIRECTION_CONFIRM';
       const activeBall = ballPosRef.current;
-      const targetCamX =
-        followCameraRef.current && !isStaticOverview
-          ? isReviewingPaths
+
+      if (activeCamMode === 'first_person') {
+        const targetEyeX = playerPosRef.current.x;
+        const targetEyeZ = playerPosRef.current.z;
+        const eyeLerp = 1 - Math.exp((-9.5 * dt) / 1000);
+        cameraFocusRef.current.x += (targetEyeX - cameraFocusRef.current.x) * eyeLerp;
+        cameraFocusRef.current.z += (targetEyeZ - cameraFocusRef.current.z) * eyeLerp;
+
+        const targetLookX = isStaticOverview
+          ? aiPosRef.current.x * 0.25
+          : isReviewingPaths
             ? directionPromptKindRef.current === 'dictate'
-              ? playerPosRef.current.x * 0.42
-              : playerPosRef.current.x * 0.22
+              ? 0
+              : aiPosRef.current.x * 0.35
             : Math.max(
-                -3.4,
+                -3.0,
                 Math.min(
-                  3.4,
-                  playerPosRef.current.x * 0.68 + (activeBall ? activeBall.x * 0.14 : 0)
+                  3.0,
+                  aiPosRef.current.x * 0.34 + (activeBall ? activeBall.x * 0.28 : 0)
                 )
-              )
-          : 0;
-      const targetCamZ =
-        followCameraRef.current && !isStaticOverview
-          ? Math.max(-1.0, Math.min(4.2, (playerPosRef.current.z + 11.6) * 0.42))
-          : 0;
-      const camLerp = 1 - Math.exp((-4.8 * dt) / 1000);
-      cameraFocusRef.current.x += (targetCamX - cameraFocusRef.current.x) * camLerp;
-      cameraFocusRef.current.z += (targetCamZ - cameraFocusRef.current.z) * camLerp;
+              );
+        const lookLerp = 1 - Math.exp((-6.5 * dt) / 1000);
+        cameraLookXRef.current += (targetLookX - cameraLookXRef.current) * lookLerp;
+      } else {
+        const isFollow = activeCamMode === 'follow';
+        const targetCamX =
+          isFollow && !isStaticOverview
+            ? isReviewingPaths
+              ? directionPromptKindRef.current === 'dictate'
+                ? playerPosRef.current.x * 0.42
+                : playerPosRef.current.x * 0.22
+              : Math.max(
+                  -3.4,
+                  Math.min(
+                    3.4,
+                    playerPosRef.current.x * 0.68 + (activeBall ? activeBall.x * 0.14 : 0)
+                  )
+                )
+            : 0;
+        const targetCamZ =
+          isFollow && !isStaticOverview
+            ? Math.max(-1.0, Math.min(4.2, (playerPosRef.current.z + 11.6) * 0.42))
+            : 0;
+        const camLerp = 1 - Math.exp((-4.8 * dt) / 1000);
+        cameraFocusRef.current.x += (targetCamX - cameraFocusRef.current.x) * camLerp;
+        cameraFocusRef.current.z += (targetCamZ - cameraFocusRef.current.z) * camLerp;
+        cameraLookXRef.current = 0;
+      }
 
       // Render ultra-HD 30fps court canvas
       const canvas = canvasRef.current;
@@ -3750,7 +3812,9 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
             courtSide: side,
             aiHandedness: opponent.handedness,
             cameraFocus: cameraFocusRef.current,
-            followCamera: followCameraRef.current,
+            followCamera: activeCamMode === 'follow',
+            cameraMode: activeCamMode,
+            cameraLookX: cameraLookXRef.current,
             highlightServeZones:
               (curPhase === 'READY_COUNTDOWN' &&
                 readyCountdownKindRef.current === 'serve_return') ||
@@ -3981,16 +4045,42 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
           <div className="flex items-center gap-1 sm:gap-3 shrink-0">
             <button
               type="button"
-              onClick={toggleFollowCamera}
-              aria-pressed={followCamera}
-              aria-label={followCamera ? 'Player-follow camera on' : 'Player-follow camera off'}
-              title={followCamera ? 'Follow Camera: On' : 'Follow Camera: Fixed'}
-              className={`inline-flex items-center justify-center gap-1 min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded ${
-                followCamera ? 'text-[#DCF218]' : 'text-white/55 hover:text-white'
+              onClick={cycleCameraMode}
+              aria-label={
+                cameraMode === 'first_person'
+                  ? 'Camera angle: First Person. Switch to Fixed Camera'
+                  : cameraMode === 'follow'
+                    ? 'Camera angle: Follow Camera. Switch to First Person'
+                    : 'Camera angle: Fixed Camera. Switch to Follow Camera'
+              }
+              title={
+                cameraMode === 'first_person'
+                  ? 'Camera: 1st Person (click for Fixed)'
+                  : cameraMode === 'follow'
+                    ? 'Camera: Follow (click for 1st Person)'
+                    : 'Camera: Fixed (click for Follow)'
+              }
+              className={`inline-flex items-center justify-center gap-1 min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 px-1.5 sm:px-0 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded ${
+                cameraMode === 'first_person' || cameraMode === 'follow'
+                  ? 'text-[#DCF218]'
+                  : 'text-white/55 hover:text-white'
               }`}
             >
-              <Focus className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-              <span className="hidden sm:inline">{followCamera ? 'Follow Cam' : 'Fixed Cam'}</span>
+              {cameraMode === 'first_person' ? (
+                <Eye className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+              ) : (
+                <Focus className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+              )}
+              <span className="sm:hidden font-mono text-[10px]">
+                {cameraMode === 'first_person' ? '1P' : cameraMode === 'follow' ? 'FLW' : 'FIX'}
+              </span>
+              <span className="hidden sm:inline">
+                {cameraMode === 'first_person'
+                  ? '1st Person'
+                  : cameraMode === 'follow'
+                    ? 'Follow Cam'
+                    : 'Fixed Cam'}
+              </span>
             </button>
             <button
               type="button"

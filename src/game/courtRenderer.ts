@@ -1,4 +1,4 @@
-import type { CourtRenderState, CourtSide, ServeZone, ShotDirection, Vec3 } from '../types/tennis';
+import type { CameraMode, CourtRenderState, CourtSide, ServeZone, ShotDirection, Vec3 } from '../types/tennis';
 import { COURT, COURT_LEVEL_CAMERA, createProjector } from './projection';
 import { resolveShotDirectionGeometry } from './engine';
 
@@ -89,8 +89,8 @@ function drawPolygon(
   strokeStyle?: string,
   lineWidth = 1
 ) {
-  const projected = points.map(project);
-  if (projected.some((p) => !p.visible)) return;
+  const projected = project.polygon(points);
+  if (!projected || projected.length < 3) return;
 
   ctx.beginPath();
   ctx.moveTo(projected[0].x, projected[0].y);
@@ -115,9 +115,9 @@ function drawLine3D(
   strokeStyle: string,
   lineWidth: number
 ) {
-  const pa = project(a);
-  const pb = project(b);
-  if (!pa.visible || !pb.visible) return;
+  const seg = project.segment(a, b);
+  if (!seg) return;
+  const [pa, pb] = seg;
   ctx.beginPath();
   ctx.moveTo(pa.x, pa.y);
   ctx.lineTo(pb.x, pb.y);
@@ -305,6 +305,102 @@ function drawMinimalPlayer(
   ctx.restore();
 }
 
+function drawFirstPersonRacket(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  swingProgress: number,
+  ballX: number | null,
+  playerX: number
+) {
+  const swingArc = Math.sin(swingProgress * Math.PI);
+  const isBackhand = ballX !== null && ballX < playerX - 0.15;
+  const sideSign = isBackhand ? -1 : 1;
+
+  // Compact, unobtrusive foreground racket silhouette that sweeps crisply on impact
+  const unit = Math.min(width, height);
+  const idleX = width * 0.84;
+  const idleY = height * 1.03;
+  const swingX = isBackhand
+    ? width * (0.18 + swingProgress * 0.62)
+    : width * (0.84 - swingProgress * 0.56);
+  const swingY = height * (1.02 - swingArc * 0.23);
+
+  const gripX = swingProgress > 0.01 ? swingX : idleX;
+  const gripY = swingProgress > 0.01 ? swingY : idleY;
+  const angle =
+    swingProgress > 0.01
+      ? sideSign * (0.48 - swingProgress * 1.38)
+      : -0.32;
+
+  const shaftLen = unit * 0.145;
+  const headRx = unit * 0.056;
+  const headRy = unit * 0.082;
+
+  ctx.save();
+  ctx.globalAlpha = swingProgress > 0.01 ? 0.58 + swingArc * 0.34 : 0.42;
+  ctx.translate(gripX, gripY);
+  ctx.rotate(angle);
+
+  // Subtle swing swoosh trail when striking
+  if (swingArc > 0.12) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, -shaftLen - headRy * 0.7, unit * 0.13, -Math.PI * 0.75, -Math.PI * 0.25);
+    ctx.strokeStyle = `rgba(220, 242, 24, ${swingArc * 0.32})`;
+    ctx.lineWidth = Math.max(2, unit * 0.008);
+    ctx.lineCap = 'round';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Grip & throat shaft
+  ctx.strokeStyle = '#E8EFE9';
+  ctx.lineWidth = Math.max(3, unit * 0.01);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(0, unit * 0.04);
+  ctx.lineTo(0, -shaftLen);
+  ctx.stroke();
+
+  // Translucent stringbed + crisp minimal hoop
+  const headCenterY = -shaftLen - headRy * 0.82;
+  ctx.beginPath();
+  ctx.ellipse(0, headCenterY, headRx, headRy, 0, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(220, 242, 24, 0.08)';
+  ctx.fill();
+
+  // Subtle stringbed grid clipped to hoop
+  ctx.save();
+  ctx.clip();
+  ctx.strokeStyle = 'rgba(247, 249, 247, 0.28)';
+  ctx.lineWidth = 0.8;
+  for (let i = -3; i <= 3; i++) {
+    const sx = (i / 3.5) * headRx;
+    ctx.beginPath();
+    ctx.moveTo(sx, headCenterY - headRy);
+    ctx.lineTo(sx, headCenterY + headRy);
+    ctx.stroke();
+  }
+  for (let j = -4; j <= 4; j++) {
+    const sy = headCenterY + (j / 4.5) * headRy;
+    ctx.beginPath();
+    ctx.moveTo(-headRx, sy);
+    ctx.lineTo(headRx, sy);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Outer frame rim
+  ctx.beginPath();
+  ctx.ellipse(0, headCenterY, headRx, headRy, 0, 0, Math.PI * 2);
+  ctx.strokeStyle = '#DCF218';
+  ctx.lineWidth = Math.max(2.2, unit * 0.0068);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
 export function renderCourtFrame(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -314,17 +410,23 @@ export function renderCourtFrame(
   ctx.save();
   ctx.clearRect(0, 0, width, height);
 
+  const cameraMode: CameraMode = state.cameraMode ?? (state.followCamera ? 'follow' : 'fixed');
+  const isFirstPerson = cameraMode === 'first_person';
+  const cameraLookX = state.cameraLookX ?? 0;
+
   const project = createProjector(
     width,
     height,
     COURT_LEVEL_CAMERA,
     state.cameraFocus,
-    Boolean(state.followCamera)
+    Boolean(state.followCamera),
+    cameraMode,
+    cameraLookX
   );
 
   // 1. Minimalist architectural stadium backdrop (calm matte slate-forest gradient)
-  const horizonPt = project({ x: 0, y: 0, z: 45 });
-  const horizonY = horizonPt.visible ? horizonPt.y : height * 0.24;
+  const horizonPt = project({ x: isFirstPerson ? cameraLookX : 0, y: 0, z: isFirstPerson ? 120 : 45 });
+  const horizonY = horizonPt.visible ? horizonPt.y : height * (isFirstPerson ? 0.42 : 0.24);
 
   const skyGrad = ctx.createLinearGradient(0, 0, 0, horizonY + 12);
   skyGrad.addColorStop(0, '#101514');
@@ -437,9 +539,12 @@ export function renderCourtFrame(
       // Draw incoming serve trajectory arrow during DIRECTION_CONFIRM preview
       if (isPreview) {
         const laneCenterX = (x0 + x1) * 0.5;
-        const pOrigin = project({ x: state.aiPos.x, y: 0.04, z: 11.4 });
-        const pTarget = project({ x: laneCenterX, y: 0.02, z: -4.2 });
-        if (pOrigin.visible && pTarget.visible) {
+        const seg = project.segment(
+          { x: state.aiPos.x, y: 0.04, z: 11.4 },
+          { x: laneCenterX, y: 0.02, z: -4.2 }
+        );
+        if (seg) {
+          const [pOrigin, pTarget] = seg;
           const strokeColor = isSelected
             ? 'rgba(220, 242, 24, 0.95)'
             : dimmed
@@ -531,9 +636,14 @@ export function renderCourtFrame(
       );
 
       const targetZ = getStaggeredTargetZ(dir);
-      const pOrigin = project({ x: box.strikeX, y: 0.03, z: box.originZ });
-      const pTarget = project({ x: box.targetCenterX, y: 0.02, z: targetZ });
-      if (pOrigin.visible && pTarget.visible) {
+      const arrowOriginZ =
+        isFirstPerson && !isNear ? Math.max(box.originZ, state.playerPos.z + 0.55) : box.originZ;
+      const seg = project.segment(
+        { x: box.strikeX, y: 0.03, z: arrowOriginZ },
+        { x: box.targetCenterX, y: 0.02, z: targetZ }
+      );
+      if (seg) {
+        const [pOrigin, pTarget] = seg;
         ctx.save();
         ctx.setLineDash([6, 5]);
         ctx.beginPath();
@@ -575,9 +685,14 @@ export function renderCourtFrame(
       1.25
     );
 
-    const pOrigin = project({ x: box.strikeX, y: 0.02, z: box.originZ });
-    const pTarget = project({ x: box.targetCenterX, y: 0.02, z: box.targetCenterZ });
-    if (pOrigin.visible && pTarget.visible) {
+    const arrowOriginZ =
+      isFirstPerson && !isNear ? Math.max(box.originZ, state.playerPos.z + 0.55) : box.originZ;
+    const seg = project.segment(
+      { x: box.strikeX, y: 0.02, z: arrowOriginZ },
+      { x: box.targetCenterX, y: 0.02, z: box.targetCenterZ }
+    );
+    if (seg) {
+      const [pOrigin, pTarget] = seg;
       ctx.save();
       ctx.setLineDash([5, 5]);
       ctx.beginPath();
@@ -759,18 +874,18 @@ export function renderCourtFrame(
       ctx.fill();
     }
 
-    // Tapered motion trail
+    // Tapered motion trail (near-plane clipped for smooth first-person fly-bys)
     if (state.ballTrail.length > 1) {
       for (let i = 1; i < state.ballTrail.length; i++) {
-        const p0 = project(state.ballTrail[i - 1]);
-        const p1 = project(state.ballTrail[i]);
-        if (!p0.visible || !p1.visible) continue;
+        const seg = project.segment(state.ballTrail[i - 1], state.ballTrail[i]);
+        if (!seg) continue;
+        const [p0, p1] = seg;
         const frac = i / state.ballTrail.length;
         ctx.beginPath();
         ctx.moveTo(p0.x, p0.y);
         ctx.lineTo(p1.x, p1.y);
         ctx.strokeStyle = `rgba(218, 240, 20, ${frac * 0.42})`;
-        ctx.lineWidth = Math.max(1, p1.scale * 0.065 * frac);
+        ctx.lineWidth = Math.max(1, Math.min(isFirstPerson ? 14 : 9, p1.scale * 0.065 * frac));
         ctx.lineCap = 'round';
         ctx.stroke();
       }
@@ -779,7 +894,10 @@ export function renderCourtFrame(
     // Crisp optic-yellow tennis ball
     const bp = project(state.ball);
     if (bp.visible) {
-      const r = Math.max(3.2, Math.min(13, bp.scale * 0.072));
+      const r = Math.max(
+        3.2,
+        Math.min(isFirstPerson ? 22 : 13, bp.scale * (isFirstPerson ? 0.056 : 0.072))
+      );
       ctx.beginPath();
       ctx.arc(bp.x, bp.y, r, 0, Math.PI * 2);
       ctx.fillStyle = '#DCF218';
@@ -795,102 +913,121 @@ export function renderCourtFrame(
 
   drawBallAndTrail(true);
 
-  // 9. Minimalist Tennis Net (at z = 0)
-  const netLeftBottom = project({ x: -COURT.netPostX, y: 0, z: 0 });
-  const netLeftTop = project({ x: -COURT.netPostX, y: COURT.netHeightPost, z: 0 });
-  const netRightBottom = project({ x: COURT.netPostX, y: 0, z: 0 });
-  const netRightTop = project({ x: COURT.netPostX, y: COURT.netHeightPost, z: 0 });
-  const netCenterTop = project({ x: 0, y: COURT.netHeightCenter, z: 0 });
-  const netCenterBottom = project({ x: 0, y: 0, z: 0 });
+  // 9. Minimalist Tennis Net (at z = 0) — segmented with near-plane clipping so close-up net volleys stay crisp
+  const meshCols = 26;
+  const getNetSagY = (wx: number) =>
+    COURT.netHeightCenter +
+    (COURT.netHeightPost - COURT.netHeightCenter) * Math.pow(Math.abs(wx) / COURT.netPostX, 2);
 
-  if (
-    netLeftBottom.visible &&
-    netRightBottom.visible &&
-    netLeftTop.visible &&
-    netRightTop.visible &&
-    netCenterTop.visible
-  ) {
-    // Subtle translucent net body
-    ctx.beginPath();
-    ctx.moveTo(netLeftBottom.x, netLeftBottom.y);
-    ctx.lineTo(netLeftTop.x, netLeftTop.y);
-    ctx.quadraticCurveTo(netCenterTop.x, netCenterTop.y + 1, netRightTop.x, netRightTop.y);
-    ctx.lineTo(netRightBottom.x, netRightBottom.y);
-    ctx.closePath();
-    ctx.fillStyle = 'rgba(12, 20, 17, 0.34)';
-    ctx.fill();
-
-    // Fine minimal net mesh verticals
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.13)';
-    ctx.lineWidth = 0.75;
-    const meshCols = 26;
-    for (let i = 1; i < meshCols; i++) {
-      const frac = i / meshCols;
-      const wx = -COURT.netPostX + frac * (COURT.netPostX * 2);
-      const sagY =
-        COURT.netHeightCenter +
-        (COURT.netHeightPost - COURT.netHeightCenter) * Math.pow(Math.abs(wx) / COURT.netPostX, 2);
-      drawLine3D(
-        ctx,
-        project,
-        { x: wx, y: 0, z: 0 },
-        { x: wx, y: sagY, z: 0 },
-        'rgba(255, 255, 255, 0.12)',
-        0.75
-      );
-    }
-
-    // Horizontal mesh lines
-    for (let hFrac = 0.25; hFrac < 0.95; hFrac += 0.25) {
-      drawLine3D(
-        ctx,
-        project,
-        { x: -COURT.netPostX, y: COURT.netHeightPost * hFrac, z: 0 },
-        { x: COURT.netPostX, y: COURT.netHeightPost * hFrac, z: 0 },
-        'rgba(255, 255, 255, 0.12)',
-        0.75
-      );
-    }
-
-    // Center net strap
-    ctx.beginPath();
-    ctx.moveTo(netCenterBottom.x, netCenterBottom.y);
-    ctx.lineTo(netCenterTop.x, netCenterTop.y);
-    ctx.strokeStyle = 'rgba(248, 250, 248, 0.85)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    // Crisp white top net tape
-    ctx.beginPath();
-    ctx.moveTo(netLeftTop.x, netLeftTop.y);
-    ctx.quadraticCurveTo(netCenterTop.x, netCenterTop.y + 1, netRightTop.x, netRightTop.y);
-    ctx.strokeStyle = '#F7F9F7';
-    ctx.lineWidth = Math.max(2.2, width * 0.0028);
-    ctx.stroke();
-
-    // Minimal dark net posts
-    ctx.strokeStyle = '#0D1311';
-    ctx.lineWidth = Math.max(3, width * 0.004);
-    ctx.beginPath();
-    ctx.moveTo(netLeftBottom.x, netLeftBottom.y);
-    ctx.lineTo(netLeftTop.x, netLeftTop.y - 2);
-    ctx.moveTo(netRightBottom.x, netRightBottom.y);
-    ctx.lineTo(netRightTop.x, netRightTop.y - 2);
-    ctx.stroke();
+  // Translucent net body (built from clipped vertical strips so it never vanishes at close net range)
+  for (let i = 0; i < meshCols; i++) {
+    const x0 = -COURT.netPostX + (i / meshCols) * (COURT.netPostX * 2);
+    const x1 = -COURT.netPostX + ((i + 1) / meshCols) * (COURT.netPostX * 2);
+    drawPolygon(
+      ctx,
+      project,
+      [
+        { x: x0, y: 0, z: 0 },
+        { x: x0, y: getNetSagY(x0), z: 0 },
+        { x: x1, y: getNetSagY(x1), z: 0 },
+        { x: x1, y: 0, z: 0 },
+      ],
+      'rgba(12, 20, 17, 0.34)'
+    );
   }
+
+  // Fine minimal net mesh verticals
+  for (let i = 1; i < meshCols; i++) {
+    const wx = -COURT.netPostX + (i / meshCols) * (COURT.netPostX * 2);
+    drawLine3D(
+      ctx,
+      project,
+      { x: wx, y: 0, z: 0 },
+      { x: wx, y: getNetSagY(wx), z: 0 },
+      'rgba(255, 255, 255, 0.12)',
+      0.75
+    );
+  }
+
+  // Horizontal mesh lines
+  for (let hFrac = 0.25; hFrac < 0.95; hFrac += 0.25) {
+    drawLine3D(
+      ctx,
+      project,
+      { x: -COURT.netPostX, y: COURT.netHeightPost * hFrac, z: 0 },
+      { x: COURT.netPostX, y: COURT.netHeightPost * hFrac, z: 0 },
+      'rgba(255, 255, 255, 0.12)',
+      0.75
+    );
+  }
+
+  // Center net strap
+  drawLine3D(
+    ctx,
+    project,
+    { x: 0, y: 0, z: 0 },
+    { x: 0, y: COURT.netHeightCenter, z: 0 },
+    'rgba(248, 250, 248, 0.85)',
+    2
+  );
+
+  // Crisp white top net tape (segmented along natural net sag curve)
+  const tapeWidth = Math.max(2.2, width * 0.0028);
+  for (let i = 0; i < meshCols; i++) {
+    const x0 = -COURT.netPostX + (i / meshCols) * (COURT.netPostX * 2);
+    const x1 = -COURT.netPostX + ((i + 1) / meshCols) * (COURT.netPostX * 2);
+    drawLine3D(
+      ctx,
+      project,
+      { x: x0, y: getNetSagY(x0), z: 0 },
+      { x: x1, y: getNetSagY(x1), z: 0 },
+      '#F7F9F7',
+      tapeWidth
+    );
+  }
+
+  // Minimal dark net posts
+  const postWidth = Math.max(3, width * 0.004);
+  drawLine3D(
+    ctx,
+    project,
+    { x: -COURT.netPostX, y: 0, z: 0 },
+    { x: -COURT.netPostX, y: COURT.netHeightPost + 0.03, z: 0 },
+    '#0D1311',
+    postWidth
+  );
+  drawLine3D(
+    ctx,
+    project,
+    { x: COURT.netPostX, y: 0, z: 0 },
+    { x: COURT.netPostX, y: COURT.netHeightPost + 0.03, z: 0 },
+    '#0D1311',
+    postWidth
+  );
 
   // 10. Ball if currently on the NEAR side of the net (z <= 0)
   drawBallAndTrail(false);
 
-  // 11. Near foreground player (behind-the-player perspective)
-  drawMinimalPlayer(
-    ctx,
-    project,
-    state.playerPos,
-    true,
-    state.playerSwingProgress,
-    state.ball ? state.ball.x : null
-  );
+  // 11. Near foreground player (hidden in First-Person POV; replaced with subtle foreground racket)
+  if (isFirstPerson) {
+    drawFirstPersonRacket(
+      ctx,
+      width,
+      height,
+      state.playerSwingProgress,
+      state.ball ? state.ball.x : null,
+      state.playerPos.x
+    );
+  } else {
+    drawMinimalPlayer(
+      ctx,
+      project,
+      state.playerPos,
+      true,
+      state.playerSwingProgress,
+      state.ball ? state.ball.x : null
+    );
+  }
 
   ctx.restore();
 }
