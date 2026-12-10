@@ -2,8 +2,6 @@ import { useEffect, useState } from 'react';
 import { AI_OPPONENTS } from './data/opponents';
 import type { AIOpponentProfile } from './types/tennis';
 import { WelcomeView } from './components/WelcomeView';
-import { LearnToPlayView } from './components/LearnToPlayView';
-import { ScoutingView } from './components/ScoutingView';
 import { MatchView } from './components/MatchView';
 import { DiscontinuedScreen } from './components/DiscontinuedScreen';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -14,7 +12,7 @@ import {
   type KillSwitchStatus,
 } from './services/killSwitchService';
 
-type AppScreen = 'WELCOME' | 'TUTORIAL' | 'QUICK_GUIDE' | 'MATCH';
+type AppScreen = 'WELCOME' | 'MATCH';
 
 function getInitialKillSwitchStatus(): KillSwitchStatus {
   return isAppLocked() ? 'discontinued' : 'active';
@@ -26,6 +24,7 @@ export default function App() {
   );
   const [screen, setScreen] = useState<AppScreen>('WELCOME');
   const [selectedOpponent, setSelectedOpponent] = useState<AIOpponentProfile>(AI_OPPONENTS[0]);
+  const [startWithGuide, setStartWithGuide] = useState(false);
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -69,44 +68,29 @@ export default function App() {
     return <DiscontinuedScreen />;
   }
 
-  let content = (
-    <ScoutingView
-      opponents={AI_OPPONENTS}
-      selectedOpponent={selectedOpponent}
-      onSelectOpponent={setSelectedOpponent}
-      onBeginMatch={() => setScreen('MATCH')}
-      onBackToWelcome={() => setScreen('WELCOME')}
-      onOpenTutorial={() => setScreen('TUTORIAL')}
-    />
-  );
-
-  if (screen === 'WELCOME') {
-    content = (
-      <WelcomeView
-        onSelectNewcomer={() => setScreen('TUTORIAL')}
-        onSelectTennisLover={() => setScreen('QUICK_GUIDE')}
-      />
-    );
-  } else if (screen === 'TUTORIAL') {
-    content = (
-      <LearnToPlayView
-        onBackToWelcome={() => setScreen('WELCOME')}
-        onFinish={() => setScreen('QUICK_GUIDE')}
-      />
-    );
-  } else if (screen === 'MATCH') {
-    content = (
-      <MatchView
-        opponent={selectedOpponent}
-        backLabel="Select Opponents"
-        onBack={() => setScreen('QUICK_GUIDE')}
-      />
-    );
-  }
-
   return (
     <>
-      {content}
+      {screen === 'WELCOME' ? (
+        <WelcomeView
+          onSelectTennisLover={() => {
+            setStartWithGuide(false);
+            setScreen('MATCH');
+          }}
+          onSelectNewcomer={() => {
+            setStartWithGuide(true);
+            setScreen('MATCH');
+          }}
+        />
+      ) : (
+        <MatchView
+          opponent={selectedOpponent}
+          opponents={AI_OPPONENTS}
+          onSelectOpponent={setSelectedOpponent}
+          initialGuideMode={startWithGuide}
+          backLabel="Home"
+          onBack={() => setScreen('WELCOME')}
+        />
+      )}
       <OfflineIndicator />
     </>
   );

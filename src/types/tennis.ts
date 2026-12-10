@@ -95,15 +95,11 @@ export interface RandomizedShotOutcome {
 
 export type MatchPhase =
   | 'POINT_CONFIRM'
-  | 'DIRECTION_CONFIRM'
-  | 'READY_COUNTDOWN'
   | 'POINT_READY'
   | 'AI_SERVE_TOSS'
-  | 'AI_SERVE_REACT'
   | 'PLAYER_SERVE_CHOOSE'
   | 'BALL_IN_FLIGHT'
   | 'PLAYER_DICTATE'
-  | 'PLAYER_ANTICIPATE'
   | 'POINT_OVER'
   | 'MATCH_OVER';
 
@@ -191,4 +187,7 @@ export interface MatchScore {
   aiPoints: number;
   server: 'ai' | 'player';
   gamesToWin: number;
+  isTiebreak?: boolean;
+  tiebreakFirstServer?: 'ai' | 'player';
+  tiebreakScore?: { player: number; ai: number };
 }

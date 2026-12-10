@@ -30,7 +30,7 @@ export default defineConfig(() => {
           name: 'VTennis — Minimal Tactical Tennis',
           short_name: 'VTennis',
           description:
-            'Offline-ready minimal court-level tactical tennis game. Select Opponents, react to serves, and dictate rallies and net volleys.',
+            'Offline-ready minimal court-level tactical tennis game. Select opponents, dictate serves, rallies, and net volleys.',
           theme_color: '#1E4D3B',
           background_color: '#FFFFFF',
           display: 'standalone',

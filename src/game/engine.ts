@@ -42,7 +42,17 @@ export function getCourtSideForScore(score: MatchScore): CourtSide {
   return (score.playerPoints + score.aiPoints) % 2 === 0 ? 'deuce' : 'ad';
 }
 
-export function formatPointScore(playerPts: number, aiPts: number): { player: string; ai: string } {
+export function formatPointScore(
+  playerPts: number,
+  aiPts: number,
+  isTiebreak = false
+): { player: string; ai: string } {
+  if (isTiebreak) {
+    return {
+      player: String(playerPts),
+      ai: String(aiPts),
+    };
+  }
   const labels = ['0', '15', '30', '40'];
   if (playerPts >= 3 && aiPts >= 3) {
     if (playerPts === aiPts) return { player: '40', ai: '40' };
@@ -63,24 +73,64 @@ export function applyPointWon(
   let playerGames = score.playerGames;
   let aiGames = score.aiGames;
   let server = score.server;
+  let isTiebreak = Boolean(score.isTiebreak);
+  let tiebreakFirstServer = score.tiebreakFirstServer;
+  let tiebreakScore = score.tiebreakScore;
   let gameEnded = false;
+  let matchEnded = false;
+  let matchWinner: 'player' | 'ai' | null = null;
 
-  if (playerPoints >= 4 && playerPoints - aiPoints >= 2) {
-    playerGames += 1;
-    playerPoints = 0;
-    aiPoints = 0;
-    server = server === 'ai' ? 'player' : 'ai';
-    gameEnded = true;
-  } else if (aiPoints >= 4 && aiPoints - playerPoints >= 2) {
-    aiGames += 1;
-    playerPoints = 0;
-    aiPoints = 0;
-    server = server === 'ai' ? 'player' : 'ai';
-    gameEnded = true;
+  if (isTiebreak) {
+    if (playerPoints >= 7 && playerPoints - aiPoints >= 2) {
+      tiebreakScore = { player: playerPoints, ai: aiPoints };
+      playerGames += 1;
+      playerPoints = 0;
+      aiPoints = 0;
+      isTiebreak = false;
+      gameEnded = true;
+      matchEnded = true;
+      matchWinner = 'player';
+    } else if (aiPoints >= 7 && aiPoints - playerPoints >= 2) {
+      tiebreakScore = { player: playerPoints, ai: aiPoints };
+      aiGames += 1;
+      playerPoints = 0;
+      aiPoints = 0;
+      isTiebreak = false;
+      gameEnded = true;
+      matchEnded = true;
+      matchWinner = 'ai';
+    } else {
+      const totalTbPoints = playerPoints + aiPoints;
+      const firstServer = tiebreakFirstServer ?? score.server;
+      const secondServer = firstServer === 'ai' ? 'player' : 'ai';
+      server = Math.floor((totalTbPoints + 1) / 2) % 2 === 1 ? secondServer : firstServer;
+    }
+  } else {
+    if (playerPoints >= 4 && playerPoints - aiPoints >= 2) {
+      playerGames += 1;
+      playerPoints = 0;
+      aiPoints = 0;
+      server = server === 'ai' ? 'player' : 'ai';
+      gameEnded = true;
+    } else if (aiPoints >= 4 && aiPoints - playerPoints >= 2) {
+      aiGames += 1;
+      playerPoints = 0;
+      aiPoints = 0;
+      server = server === 'ai' ? 'player' : 'ai';
+      gameEnded = true;
+    }
+
+    if (playerGames >= score.gamesToWin && playerGames - aiGames >= 2) {
+      matchEnded = true;
+      matchWinner = 'player';
+    } else if (aiGames >= score.gamesToWin && aiGames - playerGames >= 2) {
+      matchEnded = true;
+      matchWinner = 'ai';
+    } else if (playerGames === score.gamesToWin && aiGames === score.gamesToWin) {
+      isTiebreak = true;
+      tiebreakFirstServer = server;
+    }
   }
-
-  const matchEnded = playerGames >= score.gamesToWin || aiGames >= score.gamesToWin;
-  const matchWinner = matchEnded ? (playerGames >= score.gamesToWin ? 'player' : 'ai') : null;
 
   return {
     nextScore: {
@@ -90,6 +140,9 @@ export function applyPointWon(
       playerPoints,
       aiPoints,
       server,
+      isTiebreak,
+      tiebreakFirstServer,
+      tiebreakScore,
     },
     gameEnded,
     matchEnded,
@@ -908,7 +961,7 @@ export function generatePlayerDictatedShot(
     playType,
     false
   );
-  const durationMs = interceptAtNet ? Math.max(360, physics.bounceTimeMs) : physics.durationMs;
+  const durationMs = interceptAtNet ? Math.max(290, physics.bounceTimeMs) : physics.durationMs;
 
   return {
     flight: {
@@ -1028,7 +1081,7 @@ export function generateAutoPlayerShot(
     playType,
     false
   );
-  const durationMs = interceptAtNet ? Math.max(360, physics.bounceTimeMs) : physics.durationMs;
+  const durationMs = interceptAtNet ? Math.max(290, physics.bounceTimeMs) : physics.durationMs;
 
   return {
     flight: {
@@ -1116,7 +1169,7 @@ export function generatePlayerDefensiveBlock(
     playType,
     false
   );
-  const durationMs = interceptAtNet ? Math.max(380, physics.bounceTimeMs) : physics.durationMs;
+  const durationMs = interceptAtNet ? Math.max(300, physics.bounceTimeMs) : physics.durationMs;
 
   return {
     flight: {
@@ -1233,7 +1286,7 @@ export function generateAIShot(
     playType,
     false
   );
-  const durationMs = interceptAtNet ? Math.max(380, physics.bounceTimeMs) : physics.durationMs;
+  const durationMs = interceptAtNet ? Math.max(300, physics.bounceTimeMs) : physics.durationMs;
 
   return {
     direction,
@@ -1319,7 +1372,7 @@ export function generateAutomaticLob(
     const overheadContactPos: Vec3 = { x: overheadX, y: 2.38, z: overheadZ };
     const bounce: Vec3 = { x: overheadX, y: 0, z: targetSign * 5.2 };
     const physics = computeShotPhysics(start, { x: overheadX, y: 0, z: overheadZ }, overheadContactPos, speedMph, 'Lob', false);
-    const durationMs = Math.max(980, Math.min(1360, physics.bounceTimeMs + 150));
+    const durationMs = Math.max(760, Math.min(1080, physics.bounceTimeMs + 115));
 
     return {
       flight: {
@@ -1373,7 +1426,7 @@ export function generateAutomaticLob(
   const bounce: Vec3 = { x: targetX, y: 0, z: bounceZ };
   const end: Vec3 = { x: endX, y: 1.0, z: endZ };
   const physics = computeShotPhysics(start, bounce, end, speedMph, 'Lob', false);
-  const durationMs = Math.max(1280, Math.min(1720, physics.durationMs));
+  const durationMs = Math.max(980, Math.min(1360, physics.durationMs));
   const bounceTimeMs = Math.round(durationMs * 0.76);
 
   return {
@@ -1445,8 +1498,8 @@ export function generateOverheadSmashFlight(
       end,
       peakHeight: 2.4,
       elapsedMs: 0,
-      durationMs: Math.max(460, physics.durationMs),
-      bounceTimeMs: Math.max(280, physics.bounceTimeMs),
+      durationMs: Math.max(370, physics.durationMs),
+      bounceTimeMs: Math.max(220, physics.bounceTimeMs),
       postBounceTimeMs: physics.postBounceTimeMs,
       postBounceSpeedMph: physics.postBounceSpeedMph,
       dragFactor: physics.dragFactor,
@@ -1501,8 +1554,8 @@ export function generateVolleyWinnerFlight(
   const end: Vec3 = { x: endX, y: 0.72, z: endZ };
 
   const physics = computeShotPhysics(start, bounce, end, speedMph, 'Sharp Angle', false);
-  const durationMs = Math.max(760, physics.durationMs);
-  const bounceTimeMs = Math.max(360, Math.round(durationMs * 0.56));
+  const durationMs = Math.max(590, physics.durationMs);
+  const bounceTimeMs = Math.max(290, Math.round(durationMs * 0.56));
 
   return {
     flight: {
@@ -1564,7 +1617,7 @@ export function generateDropVolleyWinnerFlight(
   const end: Vec3 = { x: endX, y: 0.28, z: endZ };
 
   const physics = computeShotPhysics(start, bounce, end, speedMph, 'Drop Volley', false);
-  const durationMs = Math.max(760, Math.min(960, physics.durationMs));
+  const durationMs = Math.max(600, Math.min(780, physics.durationMs));
   const bounceTimeMs = Math.round(durationMs * 0.62);
 
   return {
@@ -1641,7 +1694,7 @@ export function generatePassingShotWinnerFlight(
       end,
       peakHeight: Math.min(1.85, physics.peakHeight),
       elapsedMs: 0,
-      durationMs: Math.max(580, physics.durationMs),
+      durationMs: Math.max(460, physics.durationMs),
       bounceTimeMs: physics.bounceTimeMs,
       postBounceTimeMs: physics.postBounceTimeMs,
       postBounceSpeedMph: physics.postBounceSpeedMph,

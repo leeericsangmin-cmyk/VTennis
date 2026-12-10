@@ -6,7 +6,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { ArrowLeft, Eye, Focus, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, BookOpen, Check, Eye, Focus, RotateCcw, Users, Volume2, VolumeX, X } from 'lucide-react';
 import type {
   ActiveBallFlight,
   AIOpponentProfile,
@@ -39,19 +39,15 @@ import {
   generateDropVolleyWinnerFlight,
   generateOverheadSmashFlight,
   generatePassingShotWinnerFlight,
-  generatePlayerDefensiveBlock,
   generatePlayerDictatedShot,
   generatePlayerServe,
   generateVolleyWinnerFlight,
-  getCombinedPathLikelihood,
   getCourtSideForScore,
   getServeVisualDirection,
   getShotErrorChance,
   getShotVisualDirection,
   getSpatialServeZones,
-  isSameGroundstrokePath,
   isShortServiceBoxApproachBall,
-  resolveShotDirectionGeometry,
   rollPlayerDictationStance,
   sortDirectionsSpatially,
   speedLabel,
@@ -64,30 +60,48 @@ import {
   type PresetRallySequence,
 } from '../data/presetMoves';
 
-function getServeZoneTargetX(zone: ServeZone, side: CourtSide): number {
-  const sign = side === 'deuce' ? 1 : -1;
-  if (zone === 'down_the_t') return 0.55 * sign;
-  if (zone === 'middle') return 2.15 * sign;
-  return 4.05 * sign;
-}
-
 interface MatchViewProps {
   opponent: AIOpponentProfile;
+  opponents: AIOpponentProfile[];
+  onSelectOpponent: (opponent: AIOpponentProfile) => void;
+  initialGuideMode?: boolean;
   backLabel?: string;
   onBack: () => void;
 }
 
-const DICTATE_WINDOW_MS = 500;
-const GROUNDSTROKE_REACT_WINDOW_MS = 500;
-const DIRECTION_CONFIRM_WINDOW_MS = 30000;
-const TOSS_DURATION_MS = 500;
-const READY_DURATION_MS = 340;
-const READY_COUNTDOWN_MS = 3000;
-const SECOND_SERVE_DELAY_MS = 2500;
+const DECISION_WINDOW_MS = 8000;
+const TOSS_DURATION_MS = 360;
+const READY_DURATION_MS = 200;
+const SECOND_SERVE_DELAY_MS = 1350;
 const THUMB_ALIGN_STORAGE_KEY = 'vtennis_thumb_align';
-const CAMERA_MODE_STORAGE_KEY = 'vtennis_camera_mode';
+const CAMERA_MODE_STORAGE_KEY = 'vtennis_camera_mode_v2';
 type ThumbAlign = 'left' | 'center' | 'right';
 type VolleyWinPattern = 'too_far' | 'drop_volley' | 'lob_smash' | 'counter_pass_far';
+type GuideTipId = 'auto_play' | 'dictate_decision';
+
+const GUIDE_TIPS: Record<
+  GuideTipId,
+  {
+    stepLabel: string;
+    title: string;
+    body: string;
+    ctaLabel: string;
+    nextTip?: GuideTipId;
+  }
+> = {
+  auto_play: {
+    stepLabel: 'Guide · Automatic Play',
+    title: 'Computer Plays & Reacts Automatically',
+    body: 'Between your key shot moments, the computer automatically reacts to opponent serves and groundstrokes and plays rally shots for you at realistic match pace. Watch court positioning until your next dictation moment pauses play.',
+    ctaLabel: 'Got it — Continue',
+  },
+  dictate_decision: {
+    stepLabel: 'Guide · Dictating Your Shot',
+    title: 'Aim with Direction Lines, Speed & Error %',
+    body: 'When play pauses for you to dictate a serve, return, rally shot, or volley, target lines and error % appear on court. Switch between Fast (more power, higher error %) and Slow (safer control), then pick your direction before time runs out — otherwise a random shot is played.',
+    ctaLabel: 'Got it — Hit Your Shot',
+  },
+};
 
 function pickVolleyWinPattern(
   isSlow: boolean,
@@ -131,7 +145,7 @@ function readSavedCameraMode(): CameraMode {
   } catch {
     // Ignore storage access failures
   }
-  return 'follow';
+  return 'first_person';
 }
 
 function makeInstantPress(handler: () => void, enabled = true) {
@@ -186,8 +200,6 @@ function rollAIReturnZ(serveAttempt: 1 | 2): number {
     ? 10.35 + Math.random() * 0.75
     : 11.95 + Math.random() * 0.45;
 }
-
-const ANTICIPATE_DIRECTIONS: ShotDirection[] = ['crosscourt', 'middle', 'down_the_line'];
 
 function stepPlayerMovement(
   pos: { x: number; z: number },
@@ -248,25 +260,12 @@ interface PendingAIServe {
   zone: ServeZone;
   flight: ActiveBallFlight;
   outcome: RandomizedShotOutcome;
-  reactionWindowMs: number;
   aiStartX: number;
   receiverStartX: number;
   isServeAndVolley: boolean;
-  userHandlesServe: boolean;
-}
-
-interface PendingAIAttack {
-  direction: ShotDirection;
-  flight: ActiveBallFlight;
-  outcome: RandomizedShotOutcome;
-  reactionWindowMs: number;
-  label: string;
 }
 
 interface MatchTelemetry {
-  serveReturnsTotal: number;
-  serveReturnsCorrect: number;
-  reactionTimesMs: number[];
   userMomentsPlayed: number;
   rallyShots: number;
 }
@@ -278,11 +277,19 @@ function createInitialScore(): MatchScore {
     playerPoints: 0,
     aiPoints: 0,
     server: 'ai',
-    gamesToWin: 2,
+    gamesToWin: 6,
+    isTiebreak: false,
   };
 }
 
-export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: MatchViewProps) {
+export function MatchView({
+  opponent,
+  opponents,
+  onSelectOpponent,
+  initialGuideMode = false,
+  backLabel = 'Home',
+  onBack,
+}: MatchViewProps) {
   const [score, setScore] = useState<MatchScore>(createInitialScore);
   const [phase, setPhase] = useState<MatchPhase>('POINT_CONFIRM');
   const [serveAttempt, setServeAttempt] = useState<1 | 2>(1);
@@ -292,6 +299,9 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
   const [muted, setMuted] = useState(false);
   const [cameraMode, setCameraMode] = useState<CameraMode>(() => readSavedCameraMode());
   const [thumbAlign, setThumbAlign] = useState<ThumbAlign>(() => readSavedThumbAlign());
+  const [showOpponentPicker, setShowOpponentPicker] = useState(false);
+  const [guideMode, setGuideMode] = useState<boolean>(initialGuideMode);
+  const [activeGuideTip, setActiveGuideTip] = useState<GuideTipId | null>(null);
 
   const handleSelectThumbAlign = useCallback((align: ThumbAlign) => {
     setThumbAlign(align);
@@ -303,26 +313,11 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
   }, []);
 
   const [countdownMs, setCountdownMs] = useState(0);
-  const [countdownTotalMs, setCountdownTotalMs] = useState(700);
+  const [countdownTotalMs, setCountdownTotalMs] = useState(DECISION_WINDOW_MS);
   const [incomingSpeedMph, setIncomingSpeedMph] = useState<number | null>(null);
-  const [incomingPostBounce, setIncomingPostBounce] = useState<{
-    speedMph: number;
-    timeMs: number;
-  } | null>(null);
-  const [directionPrompt, setDirectionPrompt] = useState<{
-    kind: 'serve_return' | 'dictate' | 'anticipate';
-    title: string;
-    question: string;
-    ctaLabel: string;
-    badgeNote: string;
-  } | null>(null);
-  const [readyCountdownKind, setReadyCountdownKind] = useState<
-    'serve_return' | 'dictate' | 'anticipate' | null
-  >(null);
   const [dictationStance, setDictationStance] = useState<PlayerStanceDecision | null>(null);
-  const [aiStrikeX, setAiStrikeX] = useState(0);
 
-  const [statusHeadline, setStatusHeadline] = useState('Start match — pre-set rallies play between your tactical moments');
+  const [statusHeadline, setStatusHeadline] = useState('Start match — computer plays & reacts automatically between your shot decisions');
   const [lastShotReadout, setLastShotReadout] = useState<string>(`Game 1 · ${opponent.name} serves first`);
   const [reactionFeedback, setReactionFeedback] = useState<{
     text: string;
@@ -340,9 +335,6 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
   const [hoverServeZone, setHoverServeZone] = useState<ServeZone | null>(null);
 
   const [telemetry, setTelemetry] = useState<MatchTelemetry>({
-    serveReturnsTotal: 0,
-    serveReturnsCorrect: 0,
-    reactionTimesMs: [],
     userMomentsPlayed: 0,
     rallyShots: 0,
   });
@@ -382,7 +374,6 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
   const bounceMarkRef = useRef<{ x: number; z: number; ageMs: number } | null>(null);
 
   const pendingServeRef = useRef<PendingAIServe | null>(null);
-  const pendingAIAttackRef = useRef<PendingAIAttack | null>(null);
   const pendingPostFlightRef = useRef<(() => void) | null>(null);
   const flightResolveMetaRef = useRef<{
     waitForAI?: boolean;
@@ -397,26 +388,23 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
     outOfReachDetail?: string;
     chaseElapsedMs: number;
   } | null>(null);
-  const pendingDirectionActionRef = useRef<(() => void) | null>(null);
-  const directionPromptKindRef = useRef<'serve_return' | 'dictate' | 'anticipate' | null>(null);
-  const readyCountdownActionRef = useRef<(() => void) | null>(null);
-  const readyCountdownKindRef = useRef<'serve_return' | 'dictate' | 'anticipate' | null>(null);
-  const lastReadySecRef = useRef<number>(3);
   const previewDirectionsRef = useRef<ShotDirection[]>([]);
   const dictationStanceRef = useRef<PlayerStanceDecision | null>(null);
-  const aiStrikeXRef = useRef<number>(0);
+
+  const guideModeRef = useRef<boolean>(initialGuideMode);
+  const shownGuideTipsRef = useRef<Set<GuideTipId>>(new Set());
+  const isOverlayPausedRef = useRef<boolean>(false);
 
   const timerDeadlineRef = useRef<number>(0);
   const timerStartRef = useRef<number>(0);
-  const timerTotalRef = useRef<number>(700);
+  const timerTotalRef = useRef<number>(DECISION_WINDOW_MS);
   const lastTickRef = useRef<boolean>(false);
   const aggressiveReturnBonusRef = useRef<boolean>(false);
 
-  // Pacing & pre-set playbook refs: zero AI; players execute pre-set moves & sequences between user moments
+  // Pacing & pre-set playbook refs: computer handles reactions & rallying between user dictation moments
   const autoShotsSinceChoiceRef = useRef<number>(0);
   const userChoiceThisPointRef = useRef<boolean>(false);
   const pointsWithoutChoiceRef = useRef<number>(0);
-  const nextAIServeIsUserChoiceRef = useRef<boolean>(false);
   const rallyCountRef = useRef<number>(0);
   const activeSequenceRef = useRef<PresetRallySequence | null>(null);
   const sequenceStepIdxRef = useRef<number>(0);
@@ -429,10 +417,77 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
   const netExchangeCountRef = useRef<number>(0);
   const lastShotWasPassingAttemptRef = useRef<boolean>(false);
 
+  useEffect(() => {
+    guideModeRef.current = guideMode;
+  }, [guideMode]);
+
+  useEffect(() => {
+    isOverlayPausedRef.current = activeGuideTip !== null || showOpponentPicker;
+  }, [activeGuideTip, showOpponentPicker]);
+
+  const handleToggleGuideMode = useCallback(() => {
+    setGuideMode((prev) => {
+      const next = !prev;
+      guideModeRef.current = next;
+      if (next) {
+        shownGuideTipsRef.current.clear();
+      } else {
+        setActiveGuideTip(null);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleAdvanceGuideTip = useCallback(() => {
+    setActiveGuideTip((prev) => {
+      if (!prev) return null;
+      const next = GUIDE_TIPS[prev].nextTip ?? null;
+      if (next) {
+        shownGuideTipsRef.current.add(next);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleDisableGuideFromModal = useCallback(() => {
+    guideModeRef.current = false;
+    setGuideMode(false);
+    setActiveGuideTip(null);
+  }, []);
+
+  // Automatically trigger contextual Guide pause cards at live moments during gameplay
+  useEffect(() => {
+    if (!guideMode || showOpponentPicker || activeGuideTip !== null) return;
+
+    if (phase === 'PLAYER_DICTATE' || phase === 'PLAYER_SERVE_CHOOSE') {
+      if (!shownGuideTipsRef.current.has('dictate_decision')) {
+        shownGuideTipsRef.current.add('dictate_decision');
+        isOverlayPausedRef.current = true;
+        setActiveGuideTip('dictate_decision');
+      }
+      return;
+    }
+
+    if (phase === 'BALL_IN_FLIGHT' && !shownGuideTipsRef.current.has('auto_play')) {
+      const timer = window.setTimeout(() => {
+        if (
+          guideModeRef.current &&
+          phaseRef.current === 'BALL_IN_FLIGHT' &&
+          !shownGuideTipsRef.current.has('auto_play')
+        ) {
+          shownGuideTipsRef.current.add('auto_play');
+          isOverlayPausedRef.current = true;
+          setActiveGuideTip('auto_play');
+        }
+      }, 220);
+      return () => window.clearTimeout(timer);
+    }
+  }, [activeGuideTip, guideMode, phase, showOpponentPicker]);
+
   const cycleCameraMode = useCallback(() => {
     setCameraMode((prev) => {
       const next: CameraMode =
-        prev === 'follow' ? 'first_person' : prev === 'first_person' ? 'fixed' : 'follow';
+        prev === 'first_person' ? 'follow' : prev === 'follow' ? 'fixed' : 'first_person';
       cameraModeRef.current = next;
       if (next === 'first_person') {
         cameraFocusRef.current.x = playerPosRef.current.x;
@@ -513,81 +568,15 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
     setTelemetry((prev) => ({ ...prev, userMomentsPlayed: prev.userMomentsPlayed + 1 }));
   }, []);
 
-  const openDirectionConfirm = useCallback(
-    (
-      kind: 'serve_return' | 'dictate' | 'anticipate',
-      title: string,
-      question: string,
-      ctaLabel: string,
-      badgeNote: string,
-      previewDirs: ShotDirection[],
-      onConfirm: () => void
-    ) => {
-      pendingDirectionActionRef.current = onConfirm;
-      directionPromptKindRef.current = kind;
-      previewDirectionsRef.current = previewDirs;
-      setHoverDirection(null);
-      setHoverServeZone(null);
-
-      const now = performance.now();
-      timerStartRef.current = now;
-      timerTotalRef.current = DIRECTION_CONFIRM_WINDOW_MS;
-      timerDeadlineRef.current = now + DIRECTION_CONFIRM_WINDOW_MS;
-      lastTickRef.current = false;
-      setCountdownTotalMs(DIRECTION_CONFIRM_WINDOW_MS);
-      setCountdownMs(DIRECTION_CONFIRM_WINDOW_MS);
-
-      setDirectionPrompt({ kind, title, question, ctaLabel, badgeNote });
-      setStatusHeadline(
-        kind === 'dictate'
-          ? 'Your Tactical Moment — review target lanes & speed'
-          : 'Your Tactical Moment — review scouting % & confirm to react'
-      );
-      setPhaseSafe('DIRECTION_CONFIRM');
-    },
-    [setPhaseSafe]
-  );
-
-  const handleConfirmDirection = useCallback(() => {
-    if (phaseRef.current !== 'DIRECTION_CONFIRM') return;
-    const action = pendingDirectionActionRef.current;
-    const kind = directionPromptKindRef.current;
-    pendingDirectionActionRef.current = null;
-    directionPromptKindRef.current = null;
-    previewDirectionsRef.current = [];
-    setHoverDirection(null);
-    setHoverServeZone(null);
-
-    if (!action) return;
-
-    readyCountdownActionRef.current = action;
-    readyCountdownKindRef.current = kind;
-    setReadyCountdownKind(kind);
-
-    const now = performance.now();
-    timerStartRef.current = now;
-    timerTotalRef.current = READY_COUNTDOWN_MS;
-    timerDeadlineRef.current = now + READY_COUNTDOWN_MS;
-    lastReadySecRef.current = 3;
-    setCountdownTotalMs(READY_COUNTDOWN_MS);
-    setCountdownMs(READY_COUNTDOWN_MS);
-    soundEngine.playTick(false);
-    setStatusHeadline(
-      kind === 'dictate'
-        ? 'Get ready to dictate — starting in 3s'
-        : 'Get ready to react — starting in 3s'
-    );
-    setPhaseSafe('READY_COUNTDOWN');
-  }, [setPhaseSafe]);
-
   const beginPlayerDictatePhase = useCallback(
     (headline = 'Dictate — choose speed and direction') => {
       const now = performance.now();
       timerStartRef.current = now;
-      timerTotalRef.current = DICTATE_WINDOW_MS;
-      timerDeadlineRef.current = now + DICTATE_WINDOW_MS;
-      setCountdownTotalMs(DICTATE_WINDOW_MS);
-      setCountdownMs(DICTATE_WINDOW_MS);
+      timerTotalRef.current = DECISION_WINDOW_MS;
+      timerDeadlineRef.current = now + DECISION_WINDOW_MS;
+      lastTickRef.current = false;
+      setCountdownTotalMs(DECISION_WINDOW_MS);
+      setCountdownMs(DECISION_WINDOW_MS);
       setStatusHeadline(headline);
       setPhaseSafe('PLAYER_DICTATE');
     },
@@ -652,23 +641,13 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
         false,
         'Right-handed'
       );
+      previewDirectionsRef.current = sortedDirs;
+      setHoverDirection(null);
+      setHoverServeZone(null);
 
-      openDirectionConfirm(
-        'dictate',
-        contextTitle,
-        shotKind === 'volley'
-          ? 'At the net — choose Fast or Slow volley speed, check error %, then confirm for your 0.50s volley.'
-          : 'Choose Fast or Slow speed, check each lane’s error %, then confirm for your 0.50s dictation shot.',
-        shotKind === 'volley' ? 'Understood — Ready to Volley' : 'Understood — Ready to Dictate',
-        `${shotKind === 'return' ? 'Return Dictation' : shotKind === 'volley' ? 'Volley Dictation' : 'Groundstroke Dictation'} · 0.50s`,
-        sortedDirs,
-        () =>
-          beginPlayerDictatePhase(
-            `${contextTitle} — choose speed and direction`
-          )
-      );
+      beginPlayerDictatePhase(`${contextTitle} — choose speed and direction`);
     },
-    [beginPlayerDictatePhase, markUserChoiceTriggered, openDirectionConfirm]
+    [beginPlayerDictatePhase, markUserChoiceTriggered]
   );
 
   const concludePoint = useCallback(
@@ -678,11 +657,6 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
       pendingPostFlightRef.current = null;
       flightResolveMetaRef.current = null;
       pendingServeRef.current = null;
-      pendingAIAttackRef.current = null;
-      pendingDirectionActionRef.current = null;
-      directionPromptKindRef.current = null;
-      readyCountdownActionRef.current = null;
-      readyCountdownKindRef.current = null;
       previewDirectionsRef.current = [];
       dictationStanceRef.current = null;
       aggressiveReturnBonusRef.current = false;
@@ -692,9 +666,7 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
       aiApproachingNetRef.current = false;
       netExchangeCountRef.current = 0;
       lastShotWasPassingAttemptRef.current = false;
-      setReadyCountdownKind(null);
       setDictationStance(null);
-      setDirectionPrompt(null);
       setIncomingSpeedMph(null);
 
       if (!userChoiceThisPointRef.current) {
@@ -703,15 +675,24 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
 
       soundEngine.playPointResult(winner === 'player');
 
+      const wasTiebreak = Boolean(scoreRef.current.isTiebreak);
       const result = applyPointWon(scoreRef.current, winner);
       scoreRef.current = result.nextScore;
       setScore(result.nextScore);
 
-      const suffix = result.gameEnded
+      const suffix = result.matchEnded
         ? winner === 'player'
-          ? ' · Game to You'
-          : ` · Game to ${opponent.name}`
-        : '';
+          ? ' · Set to You'
+          : ` · Set to ${opponent.name}`
+        : result.gameEnded
+          ? result.nextScore.isTiebreak
+            ? ' · Tiebreak at 6–6'
+            : winner === 'player'
+              ? ' · Game to You'
+              : ` · Game to ${opponent.name}`
+          : wasTiebreak
+            ? ` · Tiebreak ${result.nextScore.playerPoints}–${result.nextScore.aiPoints}`
+            : '';
 
       setPointBanner({
         winner,
@@ -723,8 +704,8 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
         setMatchWinner(result.matchWinner);
         setStatusHeadline(
           result.matchWinner === 'player'
-            ? 'Match Complete — You Win'
-            : `Match Complete — ${opponent.name} Wins`
+            ? 'Set Complete — You Win'
+            : `Set Complete — ${opponent.name} Wins`
         );
         setPhaseSafe('MATCH_OVER');
       } else {
@@ -732,7 +713,7 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
         setPhaseSafe('POINT_OVER');
       }
     },
-    [opponent.name, setPhaseSafe]
+    [clearSecondServeTimeout, opponent.name, setPhaseSafe]
   );
 
   // Forward refs to break circular dependencies between automated shots, AI shots, and automatic lobs
@@ -1301,101 +1282,7 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
         return;
       }
 
-      // Decide if this incoming AI groundstroke/volley should trigger an occasional User Reaction
-      // Note: launchAIShot is only called AFTER the opponent animation has reached ball contact.
-      const canPromptReact =
-        !forceUserDictationOnReply &&
-        !playerWaitingAtNet &&
-        !bothAtNet &&
-        !generated.outcome.isError &&
-        autoShotsSinceChoiceRef.current >= 2;
-      const shouldPromptReact =
-        canPromptReact &&
-        (pointsWithoutChoiceRef.current >= 1 || Math.random() < 0.28);
-
-      if (shouldPromptReact) {
-        markUserChoiceTriggered();
-        dictationStanceRef.current = null;
-        setDictationStance(null);
-        aiStrikeXRef.current = aiPosRef.current.x;
-        setAiStrikeX(aiPosRef.current.x);
-
-        // Hold opponent cleanly at ball contact while user reviews clues & prepares to react
-        aiTargetPosRef.current = { x: aiPosRef.current.x, z: aiPosRef.current.z };
-        aiVelRef.current = { vx: 0, vz: 0 };
-        ballPosRef.current = {
-          x: aiPosRef.current.x,
-          y: fromNetVolley ? 1.32 : 1.04,
-          z: aiPosRef.current.z - 0.3,
-        };
-
-        const previewAttackDirs = sortDirectionsSpatially(
-          ANTICIPATE_DIRECTIONS,
-          aiPosRef.current.x,
-          true,
-          opponent.handedness
-        );
-
-        const reactWindowMs = fromNetVolley
-          ? Math.min(generated.reactionWindowMs, GROUNDSTROKE_REACT_WINDOW_MS)
-          : GROUNDSTROKE_REACT_WINDOW_MS;
-
-        openDirectionConfirm(
-          'anticipate',
-          fromNetVolley
-            ? `Net Volley Read — Guess ${opponent.name}'s Volley`
-            : `Key Defensive Read — Guess ${opponent.name}'s Direction`,
-          `Use ${opponent.name}’s directional % clues to guess Left, Middle, or Right within 0.50s. Ready to react?`,
-          'Understood — Ready to React',
-          fromNetVolley ? 'Volley Reaction · ≤0.50s' : 'Groundstroke Reaction · 0.50s',
-          previewAttackDirs,
-          () => {
-            pendingAIAttackRef.current = {
-              direction: generated.direction,
-              flight: generated.flight,
-              outcome: generated.outcome,
-              reactionWindowMs: reactWindowMs,
-              label: generated.flight.label,
-            };
-
-            if (fromNetVolley || aiAtNetRef.current) {
-              aiTargetPosRef.current = {
-                x: Math.max(-2.1, Math.min(2.1, generated.flight.bounce.x * 0.35)),
-                z: NET_Z_AI,
-              };
-            }
-            aiSwingRef.current = 1;
-            soundEngine.playHit('aggressive');
-            ballTrailRef.current = [];
-            bounceMarkRef.current = null;
-
-            flightRef.current = generated.flight;
-            setIncomingSpeedMph(generated.outcome.speedMph);
-            setIncomingPostBounce(
-              generated.outcome.postBounceSpeedMph && generated.outcome.postBounceTimeMs
-                ? {
-                    speedMph: generated.outcome.postBounceSpeedMph,
-                    timeMs: generated.outcome.postBounceTimeMs,
-                  }
-                : null
-            );
-            setLastShotReadout(
-              `${opponent.name} ${fromNetVolley ? 'Volley' : 'Attacking'} · ${generated.presetName} · ${baseOutcomeDesc}`
-            );
-            setStatusHeadline(`REACT NOW — guess ${opponent.name}’s direction using stats`);
-
-            const now = performance.now();
-            timerStartRef.current = now;
-            timerTotalRef.current = reactWindowMs;
-            timerDeadlineRef.current = now + reactWindowMs;
-            lastTickRef.current = false;
-            setCountdownTotalMs(reactWindowMs);
-            setCountdownMs(reactWindowMs);
-            setPhaseSafe('PLAYER_ANTICIPATE');
-          }
-        );
-        return;
-      }
+      // Computer always handles reacting to incoming opponent shots automatically (no user reaction pause)
 
       // Track whether opponent is hitting a baseline passing-shot attempt toward User at the net
       lastShotWasPassingAttemptRef.current = !fromNetVolley && playerWaitingAtNet && !generated.outcome.isError;
@@ -1648,11 +1535,11 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
           return;
         }
 
-        // Check if this ball gives the user an occasional Groundstroke Dictation moment
+        // Check if this ball gives the user a Groundstroke Dictation moment
         const shouldPromptDictate =
           forceUserDictationOnReply ||
-          (autoShotsSinceChoiceRef.current >= 2 &&
-            (pointsWithoutChoiceRef.current >= 1 || Math.random() < 0.3));
+          (autoShotsSinceChoiceRef.current >= 1 &&
+            (pointsWithoutChoiceRef.current >= 1 || Math.random() < 0.42));
 
         if (shouldPromptDictate) {
           openDictationChoice(
@@ -1690,7 +1577,6 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
       launchPassingShotWinner,
       markUserChoiceTriggered,
       openDictationChoice,
-      openDirectionConfirm,
       opponent,
       setPhaseSafe,
     ]
@@ -1699,75 +1585,6 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
   useEffect(() => {
     launchAIShotRef.current = launchAIShot;
   }, [launchAIShot]);
-
-  const executeDefensiveBlock = useCallback(
-    (fromPos: Vec3, preservePlayerTarget = false, isServeReturn = false) => {
-      const activeTactic = tacticRef.current;
-      const activeReturnPos = isServeReturn ? returnPositionRef.current : undefined;
-      const opponentAtNet = aiAtNetRef.current;
-      if (opponentAtNet || playerAtNetRef.current) {
-        netExchangeCountRef.current += 1;
-      }
-      lastShotWasPassingAttemptRef.current = opponentAtNet;
-      const block = generatePlayerDefensiveBlock(fromPos, activeTactic, activeReturnPos, opponentAtNet);
-      const speedTag = activeTactic === 'fast' ? 'Fast' : 'Slow';
-      const desc = `${speedTag} · ${depthLabel(block.outcome.depth)} · ${block.outcome.speedMph} mph · ${block.outcome.playType}`;
-      setIncomingSpeedMph(null);
-      if (!preservePlayerTarget) {
-        playerTargetPosRef.current = {
-          x: Math.max(-6.3, Math.min(6.3, fromPos.x)),
-          z: Math.max(-12.85, Math.min(-6.1, fromPos.z - 0.25)),
-        };
-      }
-      playerSwingRef.current = 1;
-      soundEngine.playHit(activeTactic === 'fast' ? 'normal' : 'defensive');
-      ballTrailRef.current = [];
-      bounceMarkRef.current = null;
-      flightRef.current = block.flight;
-
-      aiTargetPosRef.current = {
-        x: Math.max(-6.3, Math.min(6.3, block.flight.end.x)),
-        z: block.flight.noBounce ? NET_Z_AI : Math.min(12.85, Math.max(6.1, block.flight.end.z)),
-      };
-      setLastShotReadout(
-        `You · ${activeTactic === 'fast' ? 'Fast Counter' : 'Slow Defensive Block'} · ${desc}`
-      );
-      setStatusHeadline('Defensive return in flight — resuming rally');
-
-      flightResolveMetaRef.current = {
-        waitForAI: !block.outcome.isError,
-        isWinner: false,
-        canBeOutOfReachWinner: false,
-        outOfReachDetail: desc,
-        chaseElapsedMs: 0,
-      };
-      pendingPostFlightRef.current = () => {
-        if (block.outcome.isError) {
-          concludePoint(
-            'ai',
-            isServeReturn ? 'Return Error' : 'Defensive Error',
-            `Missed long (${block.outcome.errorChancePct ?? 12}% risk) · ${desc}`
-          );
-          return;
-        }
-        autoShotsSinceChoiceRef.current += 1;
-        const aiFromVolley = Boolean(block.flight.noBounce && aiAtNetRef.current);
-        launchAIShot(
-          {
-            x: aiPosRef.current.x,
-            y: aiFromVolley ? 1.32 : 1.05,
-            z: aiFromVolley ? NET_Z_AI : aiPosRef.current.z,
-          },
-          true,
-          false,
-          false,
-          aiFromVolley
-        );
-      };
-      setPhaseSafe('BALL_IN_FLIGHT');
-    },
-    [concludePoint, launchAIShot, setPhaseSafe]
-  );
 
   // Executes a serve for the player's side (either user-chosen or automated by computer)
   const firePlayerServe = useCallback(
@@ -1878,6 +1695,13 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
               aiVelRef.current = { vx: 0, vz: 0 };
 
               if (!isAutoServe) {
+                const now = performance.now();
+                timerStartRef.current = now;
+                timerTotalRef.current = DECISION_WINDOW_MS;
+                timerDeadlineRef.current = now + DECISION_WINDOW_MS;
+                lastTickRef.current = false;
+                setCountdownTotalMs(DECISION_WINDOW_MS);
+                setCountdownMs(DECISION_WINDOW_MS);
                 setStatusHeadline(
                   `Your 2nd Serve · ${side === 'deuce' ? 'Deuce Court' : 'Ad Court'} — choose speed & direction`
                 );
@@ -1958,13 +1782,8 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
       ballTrailRef.current = [];
       bounceMarkRef.current = null;
       pendingServeRef.current = null;
-      pendingAIAttackRef.current = null;
       pendingPostFlightRef.current = null;
       flightResolveMetaRef.current = null;
-      pendingDirectionActionRef.current = null;
-      directionPromptKindRef.current = null;
-      readyCountdownActionRef.current = null;
-      readyCountdownKindRef.current = null;
       previewDirectionsRef.current = [];
       dictationStanceRef.current = null;
       aggressiveReturnBonusRef.current = false;
@@ -1975,9 +1794,7 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
       netExchangeCountRef.current = 0;
       lastShotWasPassingAttemptRef.current = false;
 
-      setReadyCountdownKind(null);
       setDictationStance(null);
-      setDirectionPrompt(null);
       setIncomingSpeedMph(null);
       setPointBanner(null);
       if (!isSecondServe) setReactionFeedback(null);
@@ -2002,38 +1819,12 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
         playerTargetPosRef.current = { x: plX, z: plZ };
         playerVelRef.current = { vx: 0, vz: 0 };
 
-        // Occasionally hand this opponent serve return to the user (or guarantee if previous point was fully auto-played)
-        const triggerUserReturn = isSecondServe
-          ? nextAIServeIsUserChoiceRef.current
-          : pointsWithoutChoiceRef.current >= 1 || Math.random() < 0.38;
-        nextAIServeIsUserChoiceRef.current = triggerUserReturn;
-
+        // Computer always handles reacting to opponent serves automatically
         const attemptLabel = serveAttemptRef.current === 1 ? '1st Serve' : '2nd Serve';
-
-        if (triggerUserReturn) {
-          markUserChoiceTriggered();
-          openDirectionConfirm(
-            'serve_return',
-            `Key Return Moment · ${opponent.name} ${attemptLabel}`,
-            'Study the serve % and highlighted lanes. Ready to react?',
-            'Understood — Ready to React',
-            `Serve Return · ${attemptLabel} · ${side === 'deuce' ? 'Deuce Court' : 'Ad Court'}`,
-            [],
-            () => {
-              readyElapsedRef.current = 0;
-              setStatusHeadline(
-                `${opponent.name} ${attemptLabel} · ${side === 'deuce' ? 'Deuce Court' : 'Ad Court'} — watch the toss`
-              );
-              setLastShotReadout(`${opponent.name} stepping to the line (${attemptLabel})`);
-              setPhaseSafe('POINT_READY');
-            }
-          );
-        } else {
-          readyElapsedRef.current = 0;
-          setStatusHeadline(`Pre-set rally · ${opponent.name} serving (${attemptLabel})`);
-          setLastShotReadout(`Pre-set auto-play · ${side === 'deuce' ? 'Deuce Court' : 'Ad Court'}`);
-          setPhaseSafe('POINT_READY');
-        }
+        readyElapsedRef.current = 0;
+        setStatusHeadline(`Auto-play · ${opponent.name} serving (${attemptLabel})`);
+        setLastShotReadout(`Auto-play · ${side === 'deuce' ? 'Deuce Court' : 'Ad Court'}`);
+        setPhaseSafe('POINT_READY');
       } else {
         const plX = side === 'deuce' ? 1.05 : -1.05;
         const aiX = side === 'deuce' ? -RETURN_START_X_ABS : RETURN_START_X_ABS;
@@ -2050,6 +1841,13 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
 
         if (triggerUserServe) {
           markUserChoiceTriggered();
+          const now = performance.now();
+          timerStartRef.current = now;
+          timerTotalRef.current = DECISION_WINDOW_MS;
+          timerDeadlineRef.current = now + DECISION_WINDOW_MS;
+          lastTickRef.current = false;
+          setCountdownTotalMs(DECISION_WINDOW_MS);
+          setCountdownMs(DECISION_WINDOW_MS);
           setStatusHeadline(
             `Your Serve Moment · ${side === 'deuce' ? 'Deuce Court' : 'Ad Court'} — choose speed & direction`
           );
@@ -2062,7 +1860,7 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
         }
       }
     },
-    [firePlayerServe, markUserChoiceTriggered, openDirectionConfirm, opponent, setPhaseSafe]
+    [clearSecondServeTimeout, firePlayerServe, markUserChoiceTriggered, opponent, setPhaseSafe]
   );
 
   // Prepares the initial match start screen (only shown at 0-0 start of match)
@@ -2079,13 +1877,8 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
     ballTrailRef.current = [];
     bounceMarkRef.current = null;
     pendingServeRef.current = null;
-    pendingAIAttackRef.current = null;
     pendingPostFlightRef.current = null;
     flightResolveMetaRef.current = null;
-    pendingDirectionActionRef.current = null;
-    directionPromptKindRef.current = null;
-    readyCountdownActionRef.current = null;
-    readyCountdownKindRef.current = null;
     previewDirectionsRef.current = [];
     dictationStanceRef.current = null;
     aggressiveReturnBonusRef.current = false;
@@ -2109,9 +1902,7 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
 
     setServeAttempt(1);
     serveAttemptRef.current = 1;
-    setReadyCountdownKind(null);
     setDictationStance(null);
-    setDirectionPrompt(null);
     setIncomingSpeedMph(null);
     setPointBanner(null);
     setReactionFeedback(null);
@@ -2119,8 +1910,8 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
     setHoverServeZone(null);
     setCountdownMs(0);
 
-    setStatusHeadline('Ready to begin match — pre-set rallies play, you take key moments');
-    setLastShotReadout(`vs ${opponent.name} · First to ${currentScore.gamesToWin} Games`);
+    setStatusHeadline('Ready to begin set — rallies play automatically between your key moments');
+    setLastShotReadout(`vs ${opponent.name} · 1 Set (Tiebreak at 6–6)`);
     setPhaseSafe('POINT_CONFIRM');
   }, [clearSecondServeTimeout, opponent.name, setPhaseSafe]);
 
@@ -2175,9 +1966,6 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
     setReturnPosition('standard');
     setMatchWinner(null);
     setTelemetry({
-      serveReturnsTotal: 0,
-      serveReturnsCorrect: 0,
-      reactionTimesMs: [],
       userMomentsPlayed: 0,
       rallyShots: 0,
     });
@@ -2192,198 +1980,13 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
     setReturnPosition('standard');
     setMatchWinner(null);
     setTelemetry({
-      serveReturnsTotal: 0,
-      serveReturnsCorrect: 0,
-      reactionTimesMs: [],
       userMomentsPlayed: 0,
       rallyShots: 0,
     });
     prepareMatchStartScreen();
   }, [prepareMatchStartScreen]);
 
-  // 1. User reacts to AI Serve (Left / Middle / Right) — keeps exact reaction mechanics
-  const handleServeReaction = useCallback(
-    (chosenZoneInput: ServeZone | null, autoChosen = false) => {
-      if (phaseRef.current !== 'AI_SERVE_REACT' || !pendingServeRef.current) return;
-
-      const serve = pendingServeRef.current;
-      const allZones: readonly ServeZone[] = ['down_the_t', 'middle', 'out_wide'];
-      const chosenZone: ServeZone =
-        chosenZoneInput ?? allZones[Math.floor(Math.random() * allZones.length)];
-      const isAuto = autoChosen || chosenZoneInput === null;
-
-      const reactionMs = Math.max(
-        60,
-        Math.min(serve.reactionWindowMs, Math.round(performance.now() - timerStartRef.current))
-      );
-      const isCorrect = chosenZone === serve.zone;
-
-      setTelemetry((prev) => ({
-        ...prev,
-        serveReturnsTotal: prev.serveReturnsTotal + 1,
-        serveReturnsCorrect: prev.serveReturnsCorrect + (isCorrect ? 1 : 0),
-        reactionTimesMs: isCorrect ? [...prev.reactionTimesMs, reactionMs] : prev.reactionTimesMs,
-      }));
-
-      const side = getCourtSideForScore(scoreRef.current);
-      const serveVisual = getServeVisualDirection(serve.zone, side, false);
-      const chosenVisual = getServeVisualDirection(chosenZone, side, false);
-      const serveDesc = `${serveVisual.arrow} ${serveVisual.label} · ${depthLabel(serve.outcome.depth)} · ${speedLabel(serve.outcome.speedBucket)} · ${serve.outcome.speedMph} mph`;
-      const autoTag = `Auto-Picked ${chosenVisual.arrow} ${chosenVisual.label}`;
-
-      const activeReturnPos = returnPositionRef.current;
-
-      if (isCorrect) {
-        const steppedInPressure = activeReturnPos === 'up';
-        aggressiveReturnBonusRef.current = steppedInPressure;
-
-        setReactionFeedback({
-          text: isAuto
-            ? `${autoTag} · Matched Serve · Dictate Return`
-            : `Clean Read (${reactionMs}ms) · Dictate Return`,
-          tone: 'positive',
-        });
-        const targetX = Math.max(-6.3, Math.min(6.3, serve.flight.end.x));
-        const targetZ = Math.max(-14.2, Math.min(-9.2, serve.flight.end.z - 0.25));
-        playerTargetPosRef.current = { x: targetX, z: targetZ };
-        setLastShotReadout(`${opponent.name} Serve · ${serveDesc}`);
-        setStatusHeadline('Clean read — stepping into dictated return');
-
-        flightResolveMetaRef.current = {
-          waitForPlayer: true,
-          isWinner: false,
-          outOfReachDetail: serveDesc,
-          chaseElapsedMs: 0,
-        };
-        pendingPostFlightRef.current = () => {
-          setIncomingSpeedMph(null);
-          openDictationChoice(
-            serve.flight.end.x,
-            serve.flight.end.z,
-            'return',
-            'Dictate Return',
-            'long',
-            serve.outcome.speedBucket
-          );
-        };
-        setPhaseSafe('BALL_IN_FLIGHT');
-      } else {
-        aggressiveReturnBonusRef.current = false;
-        const chosenSide = chosenVisual.targetSide;
-        const actualSide = serveVisual.targetSide;
-        const isMiddleChoice = chosenSide === 'center';
-        const isOpposite =
-          (chosenSide === 'left' && actualSide === 'right') ||
-          (chosenSide === 'right' && actualSide === 'left');
-
-        const targetZ = Math.max(-14.2, Math.min(-9.2, serve.flight.end.z - 0.25));
-        let isAce: boolean;
-        let preserveTargetOnBlock = false;
-
-        if (isMiddleChoice) {
-          // Return depth impacts chance to reach from Middle: Behind Baseline boosts reach & lowers ace risk
-          const middleReturnChance =
-            activeReturnPos === 'deep' ? 0.68 : activeReturnPos === 'up' ? 0.4 : 0.54;
-          const getsBall = Math.random() < middleReturnChance;
-          isAce = !getsBall;
-          if (getsBall) {
-            playerTargetPosRef.current = {
-              x: Math.max(-6.3, Math.min(6.3, serve.flight.end.x)),
-              z: targetZ,
-            };
-            setReactionFeedback({
-              text: isAuto
-                ? `${autoTag} · Reached ${serveVisual.arrow} ${serveVisual.label}`
-                : `Held Middle · Reached ${serveVisual.arrow} ${serveVisual.label} (${serve.outcome.speedMph} mph)`,
-              tone: 'neutral',
-            });
-            setStatusHeadline('Held middle — chasing serve down');
-          } else {
-            const middleX = Math.max(-5.8, Math.min(5.8, getServeZoneTargetX('middle', side)));
-            playerTargetPosRef.current = { x: middleX, z: targetZ };
-            setReactionFeedback({
-              text: isAuto
-                ? `${autoTag} · Couldn't reach ${serveVisual.arrow} ${serveVisual.label}`
-                : `Held Middle · Couldn't reach ${serveVisual.arrow} ${serveVisual.label}`,
-              tone: 'negative',
-            });
-            setStatusHeadline('Held middle — serve out of reach');
-          }
-        } else {
-          const rawChosenX = Math.max(-5.8, Math.min(5.8, getServeZoneTargetX(chosenZone, side)));
-          const committedX =
-            chosenSide === 'left'
-              ? Math.min(playerPosRef.current.x, rawChosenX)
-              : Math.max(playerPosRef.current.x, rawChosenX);
-          playerTargetPosRef.current = { x: committedX, z: targetZ };
-          preserveTargetOnBlock = true;
-
-          if (isOpposite) {
-            isAce = true;
-            setReactionFeedback({
-              text: isAuto
-                ? `${autoTag} · Wrong-Footed (Serve went ${serveVisual.arrow} ${serveVisual.label})`
-                : `Wrong-Footed · Serve went ${serveVisual.arrow} ${serveVisual.label}`,
-              tone: 'negative',
-            });
-            setStatusHeadline('Committed opposite way — unreturned serve');
-          } else {
-            // Committed Left or Right while the serve went to the Middle — always a missed ball
-            isAce = true;
-            setReactionFeedback({
-              text: isAuto
-                ? `${autoTag} · Missed (Serve went ${serveVisual.arrow} ${serveVisual.label})`
-                : `Wrong-Footed · Serve went ${serveVisual.arrow} ${serveVisual.label}`,
-              tone: 'negative',
-            });
-            setStatusHeadline('Committed to the side — missed ball down the middle');
-          }
-        }
-
-        setLastShotReadout(`${opponent.name} Serve · ${serveDesc}`);
-
-        flightResolveMetaRef.current = {
-          waitForPlayer: !isAce,
-          isWinner: isAce,
-          outOfReachDetail: serveDesc,
-          chaseElapsedMs: 0,
-        };
-        pendingPostFlightRef.current = () => {
-          setIncomingSpeedMph(null);
-          if (isAce) {
-            const guessedSideOnMiddle = !isMiddleChoice && actualSide === 'center';
-            concludePoint(
-              'ai',
-              isOpposite || guessedSideOnMiddle ? 'Wrong-Footed Ace' : 'Unreturned Serve',
-              guessedSideOnMiddle
-                ? `Guessed ${chosenVisual.label} · ${opponent.name} served ${serveDesc}`
-                : `${opponent.name} served ${serveDesc}`
-            );
-          } else {
-            executeDefensiveBlock(
-              {
-                x: playerPosRef.current.x,
-                y: 0.95,
-                z: serve.flight.end.z,
-              },
-              preserveTargetOnBlock,
-              true
-            );
-          }
-        };
-        setPhaseSafe('BALL_IN_FLIGHT');
-      }
-    },
-    [
-      concludePoint,
-      executeDefensiveBlock,
-      openDictationChoice,
-      opponent.name,
-      setPhaseSafe,
-    ]
-  );
-
-  // 2. User dictates play (Return, Groundstroke, or Volley — chooses Speed + Direction)
+  // 1. User dictates play (Return, Groundstroke, or Volley — chooses Speed + Direction)
   const handleDictateShot = useCallback(
     (directionInput: ShotDirection | null, autoChosen = false) => {
       if (phaseRef.current !== 'PLAYER_DICTATE') return;
@@ -2391,6 +1994,7 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
       const currentStance = dictationStanceRef.current;
       const currentShotKind = dictateShotKindRef.current;
       const isVolley = currentShotKind === 'volley';
+      previewDirectionsRef.current = [];
       setHoverDirection(null);
 
       const availableDirs: readonly ShotDirection[] = currentStance?.availableDirections ?? [
@@ -2740,231 +2344,20 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
     [concludePoint, launchAIShot, launchAutomaticLob, launchPassingShotWinner, opponent.name, setPhaseSafe]
   );
 
-  // 3. User anticipates / guesses AI's groundstroke direction from statistics
-  const handleAnticipateGuess = useCallback(
-    (guessInput: ShotDirection | null, autoChosen = false) => {
-      if (phaseRef.current !== 'PLAYER_ANTICIPATE' || !pendingAIAttackRef.current) return;
-
-      const attack = pendingAIAttackRef.current;
-      const guess: ShotDirection =
-        guessInput ??
-        ANTICIPATE_DIRECTIONS[Math.floor(Math.random() * ANTICIPATE_DIRECTIONS.length)];
-      const isAuto = autoChosen || guessInput === null;
-
-      const reactionMs = Math.max(
-        80,
-        Math.min(attack.reactionWindowMs, Math.round(performance.now() - timerStartRef.current))
-      );
-      const isCorrect = isSameGroundstrokePath(guess, attack.direction);
-      setHoverDirection(null);
-
-      const attackVisual = getShotVisualDirection(
-        attack.direction,
-        attack.flight.start.x,
-        true,
-        opponent.handedness
-      );
-      const guessVisual = getShotVisualDirection(
-        guess,
-        attack.flight.start.x,
-        true,
-        opponent.handedness
-      );
-      const shotDesc = `${attackVisual.arrow} ${attackVisual.label} · ${depthLabel(attack.outcome.depth)} · ${speedLabel(attack.outcome.speedBucket)} · ${attack.outcome.speedMph} mph`;
-      const autoTag = `Auto-Picked ${guessVisual.arrow} ${guessVisual.label}`;
-
-      if (isCorrect) {
-        const targetX = Math.max(-6.3, Math.min(6.3, attack.flight.end.x));
-        const targetZ = Math.max(-12.85, Math.min(-6.1, attack.flight.end.z - 0.25));
-        playerTargetPosRef.current = { x: targetX, z: targetZ };
-
-        setReactionFeedback({
-          text: isAuto
-            ? `${autoTag} · Matched Shot · Dictate Reply`
-            : `Anticipated (${reactionMs}ms) · Dictate Reply`,
-          tone: 'positive',
-        });
-        setStatusHeadline('Read the pattern — stepping in to dictate');
-
-        flightResolveMetaRef.current = {
-          waitForPlayer: !attack.outcome.isError,
-          isWinner: false,
-          outOfReachDetail: shotDesc,
-          chaseElapsedMs: 0,
-        };
-        pendingPostFlightRef.current = () => {
-          setIncomingSpeedMph(null);
-          if (attack.outcome.isError) {
-            concludePoint('player', `${opponent.name} Unforced Error`, `${opponent.name} missed · ${shotDesc}`);
-            return;
-          }
-          openDictationChoice(
-            attack.flight.end.x,
-            attack.flight.end.z,
-            'groundstroke',
-            'Dictate Groundstroke',
-            attack.outcome.depth,
-            attack.outcome.speedBucket
-          );
-        };
-        setPhaseSafe('BALL_IN_FLIGHT');
-      } else {
-        const chosenSide = guessVisual.targetSide;
-        const actualSide = attackVisual.targetSide;
-        const isMiddleChoice = chosenSide === 'center';
-        const isOpposite =
-          (chosenSide === 'left' && actualSide === 'right') ||
-          (chosenSide === 'right' && actualSide === 'left');
-
-        const targetZ = Math.max(-12.85, Math.min(-6.1, attack.flight.end.z - 0.25));
-        let aiWins: boolean;
-        let preserveTargetOnBlock = false;
-
-        if (isMiddleChoice) {
-          // Against a net volley, holding middle is much harder to recover from so net points end quickly
-          const middleReachChance = attack.flight.isVolley ? 0.32 : 0.52;
-          const getsBall = Math.random() < middleReachChance;
-          aiWins = !attack.outcome.isError && !getsBall;
-          if (getsBall) {
-            playerTargetPosRef.current = {
-              x: Math.max(-6.3, Math.min(6.3, attack.flight.end.x)),
-              z: targetZ,
-            };
-            setReactionFeedback({
-              text: isAuto
-                ? `${autoTag} · Reached ${attackVisual.arrow} ${attackVisual.label}`
-                : `Held Middle · Reached ${attackVisual.arrow} ${attackVisual.label}`,
-              tone: 'neutral',
-            });
-            setStatusHeadline('Held middle — chasing ball down');
-          } else {
-            playerTargetPosRef.current = { x: 0, z: targetZ };
-            setReactionFeedback({
-              text: isAuto
-                ? `${autoTag} · Couldn't reach ${attackVisual.arrow} ${attackVisual.label}`
-                : `Held Middle · Couldn't reach ${attackVisual.arrow} ${attackVisual.label}`,
-              tone: 'negative',
-            });
-            setStatusHeadline('Held middle — ball out of reach');
-          }
-        } else {
-          const guessedGeom = resolveShotDirectionGeometry(
-            guess,
-            attack.flight.start.x,
-            true,
-            opponent.handedness
-          );
-          const rawChosenX = Math.max(-5.8, Math.min(5.8, guessedGeom.targetCenterX));
-          const committedX =
-            chosenSide === 'left'
-              ? Math.min(playerPosRef.current.x, rawChosenX)
-              : Math.max(playerPosRef.current.x, rawChosenX);
-          playerTargetPosRef.current = { x: committedX, z: targetZ };
-          preserveTargetOnBlock = true;
-
-          if (isOpposite) {
-            aiWins = !attack.outcome.isError;
-            setReactionFeedback({
-              text: isAuto
-                ? `${autoTag} · Wrong-Footed (Ball went ${attackVisual.arrow} ${attackVisual.label})`
-                : `Wrong-Footed · Ball went ${attackVisual.arrow} ${attackVisual.label}`,
-              tone: 'negative',
-            });
-            setStatusHeadline('Committed opposite way — out of position');
-          } else {
-            // Committed Left or Right while the ball went to the Middle — always a missed ball
-            aiWins = !attack.outcome.isError;
-            setReactionFeedback({
-              text: isAuto
-                ? `${autoTag} · Missed (Ball went ${attackVisual.arrow} ${attackVisual.label})`
-                : `Wrong-Footed · Ball went ${attackVisual.arrow} ${attackVisual.label}`,
-              tone: 'negative',
-            });
-            setStatusHeadline('Committed to the side — missed ball down the middle');
-          }
-        }
-
-        if (aiWins && attack.flight.isVolley) {
-          attack.flight.noBounce = false;
-          // Ensure enough remaining flight time to clearly show the volley landing in the near court
-          const minRemainingMs = attack.flight.hasBounced ? 220 : 380;
-          if (attack.flight.durationMs - attack.flight.elapsedMs < minRemainingMs) {
-            attack.flight.durationMs = attack.flight.elapsedMs + minRemainingMs;
-            if (!attack.flight.hasBounced) {
-              attack.flight.bounceTimeMs = Math.min(
-                attack.flight.durationMs - 140,
-                Math.max(attack.flight.bounceTimeMs, attack.flight.elapsedMs + 160)
-              );
-            }
-          }
-        }
-
-        flightResolveMetaRef.current = {
-          waitForPlayer: !attack.outcome.isError,
-          isWinner: aiWins,
-          isDropVolleyWinner: Boolean(aiWins && attack.flight.isDropVolley),
-          outOfReachDetail: shotDesc,
-          chaseElapsedMs: 0,
-        };
-        pendingPostFlightRef.current = () => {
-          setIncomingSpeedMph(null);
-          if (attack.outcome.isError) {
-            concludePoint('player', `${opponent.name} Unforced Error`, `${opponent.name} missed long · ${shotDesc}`);
-            return;
-          }
-          if (aiWins) {
-            const volleyDetail = attack.flight.isDropVolley
-              ? `Drop volley landed too short near the net · ${shotDesc}`
-              : lastShotWasPassingAttemptRef.current
-                ? `Answered your passing shot with a volley too far away · ${shotDesc}`
-                : `Volley into the open court — too far away to reach · ${shotDesc}`;
-            concludePoint(
-              'ai',
-              attack.flight.isDropVolley
-                ? `${opponent.name} Drop Volley Winner`
-                : attack.flight.isVolley
-                  ? `${opponent.name} Volley Winner`
-                  : `${opponent.name} Winner`,
-              attack.flight.isVolley ? volleyDetail : shotDesc
-            );
-          } else if (attack.flight.isVolley && !playerAtNetRef.current && Math.random() < 0.5) {
-            // Pattern 3: Automatic lob in response to opponent's volley (usually answered by smash)
-            launchAutomaticLob('player', {
-              x: playerPosRef.current.x,
-              y: 0.88,
-              z: playerPosRef.current.z,
-            });
-          } else {
-            executeDefensiveBlock(
-              {
-                x: playerPosRef.current.x,
-                y: 0.9,
-                z: attack.flight.end.z,
-              },
-              preserveTargetOnBlock,
-              false
-            );
-          }
-        };
-        setPhaseSafe('BALL_IN_FLIGHT');
-      }
-    },
-    [
-      concludePoint,
-      executeDefensiveBlock,
-      launchAutomaticLob,
-      openDictationChoice,
-      opponent.handedness,
-      opponent.name,
-      setPhaseSafe,
-    ]
-  );
-
-  // 4. User chooses serve speed & direction when dictating a serve
+  // 2. User chooses serve speed & direction when dictating a serve
   const handlePlayerServe = useCallback(
-    (zone: ServeZone) => {
+    (zoneInput: ServeZone | null, autoChosen = false) => {
       if (phaseRef.current !== 'PLAYER_SERVE_CHOOSE') return;
-      firePlayerServe(zone, tacticRef.current, false);
+      const allZones: readonly ServeZone[] = ['down_the_t', 'middle', 'out_wide'];
+      const chosenZone: ServeZone =
+        zoneInput ?? allZones[Math.floor(Math.random() * allZones.length)];
+      const chosenTactic: TacticStyle =
+        autoChosen || zoneInput === null ? (Math.random() < 0.5 ? 'fast' : 'slow') : tacticRef.current;
+      if (autoChosen || zoneInput === null) {
+        tacticRef.current = chosenTactic;
+        setTactic(chosenTactic);
+      }
+      firePlayerServe(chosenZone, chosenTactic, false);
     },
     [firePlayerServe]
   );
@@ -2974,36 +2367,29 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
       const key = e.key.toLowerCase();
-      const currentPhase = phaseRef.current;
 
-      if (currentPhase === 'DIRECTION_CONFIRM') {
-        if (directionPromptKindRef.current === 'dictate') {
-          if (key === 'q') setTactic('fast');
-          else if (key === 'e') setTactic('slow');
+      if (showOpponentPicker) {
+        if (e.key === 'Escape') {
+          setShowOpponentPicker(false);
         }
         return;
       }
 
-      if (currentPhase === 'POINT_CONFIRM' || currentPhase === 'READY_COUNTDOWN') {
+      if (activeGuideTip !== null) {
+        if (key === ' ' || key === 'enter' || e.key === 'Escape') {
+          e.preventDefault();
+          handleAdvanceGuideTip();
+        }
+        return;
+      }
+
+      const currentPhase = phaseRef.current;
+
+      if (currentPhase === 'POINT_CONFIRM') {
         return;
       }
 
       const side = getCourtSideForScore(scoreRef.current);
-
-      if (currentPhase === 'AI_SERVE_REACT') {
-        const zones = getSpatialServeZones(side, false);
-        if (key === '1' || key === 'a' || e.key === 'ArrowLeft') {
-          e.preventDefault();
-          handleServeReaction(zones[0]);
-        } else if (key === '2' || key === 's' || e.key === 'ArrowDown') {
-          e.preventDefault();
-          handleServeReaction(zones[1]);
-        } else if (key === '3' || key === 'd' || e.key === 'ArrowRight') {
-          e.preventDefault();
-          handleServeReaction(zones[2]);
-        }
-        return;
-      }
 
       if (currentPhase === 'PLAYER_SERVE_CHOOSE') {
         const zones = getSpatialServeZones(side, true);
@@ -3038,26 +2424,6 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
         return;
       }
 
-      if (currentPhase === 'PLAYER_ANTICIPATE') {
-        const ordered = sortDirectionsSpatially(
-          ANTICIPATE_DIRECTIONS,
-          aiStrikeXRef.current,
-          true,
-          opponent.handedness
-        );
-        if (key === '1' || key === 'a' || e.key === 'ArrowLeft') {
-          e.preventDefault();
-          handleAnticipateGuess(ordered[0]);
-        } else if (key === '2' || key === 's' || e.key === 'ArrowDown') {
-          e.preventDefault();
-          handleAnticipateGuess(ordered[1]);
-        } else if (key === '3' || key === 'd' || e.key === 'ArrowRight') {
-          e.preventDefault();
-          handleAnticipateGuess(ordered[2]);
-        }
-        return;
-      }
-
       if (currentPhase === 'POINT_OVER' && (key === ' ' || key === 'enter')) {
         e.preventDefault();
         beginActivePoint(false);
@@ -3067,12 +2433,12 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    activeGuideTip,
     beginActivePoint,
-    handleAnticipateGuess,
+    handleAdvanceGuideTip,
     handleDictateShot,
     handlePlayerServe,
-    handleServeReaction,
-    opponent.handedness,
+    showOpponentPicker,
   ]);
 
   // Master Ultra-HD 30fps Game & Physics Loop
@@ -3093,329 +2459,297 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
       const curPhase = phaseRef.current;
       const side = getCourtSideForScore(scoreRef.current);
 
-      const isActiveSprint =
-        curPhase === 'BALL_IN_FLIGHT' ||
-        curPhase === 'AI_SERVE_REACT' ||
-        curPhase === 'PLAYER_ANTICIPATE';
-      const resolveMeta = flightResolveMetaRef.current;
-      const activeFl = flightRef.current;
-
-      // Time-synchronized sprint speeds so reachable shots arrive cleanly at contact without visual lag,
-      // while winners/wrong-footed shots stay capped so beaten players visibly fail to reach the ball.
-      let aiMaxSpeedMps = isActiveSprint ? (aiAtNetRef.current ? 7.8 : 6.2) : 4.6;
-      let aiAccelMps2 = isActiveSprint ? (aiAtNetRef.current ? 32 : 24) : 18;
-      let playerMaxSpeedMps = isActiveSprint ? (playerAtNetRef.current ? 7.8 : 6.2) : 4.6;
-      let playerAccelMps2 = isActiveSprint ? (playerAtNetRef.current ? 32 : 24) : 18;
-
-      if (curPhase === 'BALL_IN_FLIGHT' && activeFl) {
-        const remainingSec = Math.max(0.08, (activeFl.durationMs - activeFl.elapsedMs) / 1000);
-        if (activeFl.actor === 'player') {
-          if (resolveMeta?.isWinner || resolveMeta?.aiCouldNotReach) {
-            aiMaxSpeedMps = 5.3;
-            aiAccelMps2 = 18;
-          } else if (resolveMeta?.waitForAI) {
-            const distToAI = Math.hypot(
-              aiTargetPosRef.current.x - aiPosRef.current.x,
-              aiTargetPosRef.current.z - aiPosRef.current.z
-            );
-            aiMaxSpeedMps = Math.max(6.8, Math.min(13.0, (distToAI / remainingSec) * 1.22));
-            aiAccelMps2 = 44;
-          }
-        } else if (activeFl.actor === 'ai') {
-          if (resolveMeta?.isWinner || resolveMeta?.playerCouldNotReach) {
-            playerMaxSpeedMps = 5.3;
-            playerAccelMps2 = 18;
-          } else if (resolveMeta?.waitForPlayer) {
-            const distToPlayer = Math.hypot(
-              playerTargetPosRef.current.x - playerPosRef.current.x,
-              playerTargetPosRef.current.z - playerPosRef.current.z
-            );
-            playerMaxSpeedMps = Math.max(6.8, Math.min(13.0, (distToPlayer / remainingSec) * 1.22));
-            playerAccelMps2 = 44;
-          }
-        }
-      }
-
-      const freezeAI = curPhase === 'BALL_IN_FLIGHT' && resolveMeta?.freezeDefender === 'ai';
-      const freezePlayer = curPhase === 'BALL_IN_FLIGHT' && resolveMeta?.freezeDefender === 'player';
-
-      if (freezeAI) {
-        aiVelRef.current = { vx: 0, vz: 0 };
-      } else {
-        stepPlayerMovement(
-          aiPosRef.current,
-          aiVelRef.current,
-          aiTargetPosRef.current,
-          dt,
-          aiMaxSpeedMps,
-          aiAccelMps2
-        );
-      }
-
-      if (freezePlayer) {
-        playerVelRef.current = { vx: 0, vz: 0 };
-      } else {
-        stepPlayerMovement(
-          playerPosRef.current,
-          playerVelRef.current,
-          playerTargetPosRef.current,
-          dt,
-          playerMaxSpeedMps,
-          playerAccelMps2
-        );
-      }
-
-      if (aiSwingRef.current > 0) {
-        aiSwingRef.current = Math.max(0, aiSwingRef.current - dt / 240);
-      }
-      if (playerSwingRef.current > 0) {
-        playerSwingRef.current = Math.max(0, playerSwingRef.current - dt / 240);
-      }
-
-      if (bounceMarkRef.current) {
-        bounceMarkRef.current.ageMs += dt;
-      }
-
       let aiTossBall: Vec3 | null = null;
 
-      if (curPhase === 'READY_COUNTDOWN') {
-        const remaining = Math.max(0, timerDeadlineRef.current - now);
-        setCountdownMs(remaining);
-
-        const sec = Math.ceil(remaining / 1000);
-        if (sec > 0 && sec < lastReadySecRef.current) {
-          lastReadySecRef.current = sec;
-          soundEngine.playTick(sec === 1);
-          setStatusHeadline(
-            readyCountdownKindRef.current === 'dictate'
-              ? `Get ready to dictate — starting in ${sec}s`
-              : `Get ready to react — starting in ${sec}s`
-          );
+      if (isOverlayPausedRef.current) {
+        // Freeze physics & shift active countdown deadlines forward so no decision time is lost while reading
+        if (timerDeadlineRef.current > 0) {
+          timerDeadlineRef.current += dt;
+          timerStartRef.current += dt;
         }
+      } else {
+        const isActiveSprint = curPhase === 'BALL_IN_FLIGHT';
+        const resolveMeta = flightResolveMetaRef.current;
+        const activeFl = flightRef.current;
 
-        if (dictationStanceRef.current) {
-          ballPosRef.current = {
-            x: dictationStanceRef.current.ballStrikeX,
-            y: dictationStanceRef.current.stance === 'net_volley' ? 1.32 : 1.04,
-            z: dictationStanceRef.current.playerPosZ + 0.35,
-          };
-        } else if (readyCountdownKindRef.current === 'anticipate') {
-          ballPosRef.current = {
-            x: aiPosRef.current.x,
-            y: aiAtNetRef.current ? 1.32 : 1.04,
-            z: aiPosRef.current.z - 0.3,
-          };
-        }
+        // Snappy, time-synchronized sprint speeds matching the brisker realistic match pace
+        let aiMaxSpeedMps = isActiveSprint ? (aiAtNetRef.current ? 9.2 : 7.4) : 5.4;
+        let aiAccelMps2 = isActiveSprint ? (aiAtNetRef.current ? 38 : 30) : 22;
+        let playerMaxSpeedMps = isActiveSprint ? (playerAtNetRef.current ? 9.2 : 7.4) : 5.4;
+        let playerAccelMps2 = isActiveSprint ? (playerAtNetRef.current ? 38 : 30) : 22;
 
-        if (remaining <= 0) {
-          const nextAction = readyCountdownActionRef.current;
-          readyCountdownActionRef.current = null;
-          readyCountdownKindRef.current = null;
-          setReadyCountdownKind(null);
-          if (nextAction) nextAction();
-        }
-      } else if (curPhase === 'POINT_READY') {
-        readyElapsedRef.current += dt;
-        if (readyElapsedRef.current >= READY_DURATION_MS) {
-          const preferredServeId =
-            serveAttemptRef.current === 1 ? activeSequenceRef.current?.openingServeId : undefined;
-          const effectiveReturnPos: ReturnPosition =
-            serveAttemptRef.current === 1 && returnPositionRef.current === 'up'
-              ? 'standard'
-              : returnPositionRef.current;
-          const generatedServe = generateAIServe(
-            opponent,
-            side,
-            serveAttemptRef.current,
-            effectiveReturnPos,
-            preferredServeId
-          );
-          pendingServeRef.current = {
-            zone: generatedServe.zone,
-            flight: generatedServe.flight,
-            outcome: generatedServe.outcome,
-            reactionWindowMs: generatedServe.reactionWindowMs,
-            aiStartX: generatedServe.aiStartX,
-            receiverStartX: generatedServe.receiverStartX,
-            isServeAndVolley: generatedServe.isServeAndVolley,
-            userHandlesServe: nextAIServeIsUserChoiceRef.current,
-          };
-          aiTossElapsedRef.current = 0;
-          setStatusHeadline(
-            nextAIServeIsUserChoiceRef.current
-              ? `${opponent.name} tossing (${serveAttemptRef.current === 1 ? '1st' : '2nd'} Serve) — watch trajectory`
-              : `Pre-set rally · ${opponent.name} tossing (${serveAttemptRef.current === 1 ? '1st' : '2nd'} Serve)`
-          );
-          setPhaseSafe('AI_SERVE_TOSS');
-        }
-      } else if (curPhase === 'AI_SERVE_TOSS' && pendingServeRef.current) {
-        aiTossElapsedRef.current += dt;
-        const u = Math.min(1, aiTossElapsedRef.current / TOSS_DURATION_MS);
-        const serve = pendingServeRef.current;
-
-        const cueOffset =
-          serve.zone === 'out_wide'
-            ? side === 'deuce'
-              ? 0.22
-              : -0.22
-            : serve.zone === 'down_the_t'
-              ? side === 'deuce'
-                ? -0.14
-                : 0.14
-              : 0;
-
-        aiTossBall = {
-          x: serve.aiStartX + cueOffset * u,
-          y: 1.55 + Math.sin(u * Math.PI * 0.72) * 1.45,
-          z: 11.75,
-        };
-
-        if (aiTossElapsedRef.current >= TOSS_DURATION_MS) {
-          aiSwingRef.current = 1;
-          soundEngine.playHit('serve');
-          flightRef.current = serve.flight;
-          ballTrailRef.current = [];
-          bounceMarkRef.current = null;
-
-          // Occasional Opponent Serve & Volley rush right after serving
-          if (!serve.outcome.isError && serve.isServeAndVolley) {
-            aiAtNetRef.current = true;
-            aiTargetPosRef.current = { x: serve.aiStartX * 0.45, z: NET_Z_AI };
-          }
-
-          if (serve.outcome.isError) {
-            const serveVisual = getServeVisualDirection(serve.zone, side, false);
-            const faultDesc = `${serveVisual.arrow} ${serveVisual.label} · ${serve.outcome.speedMph} mph`;
-            const attemptNum = serveAttemptRef.current;
-            setIncomingSpeedMph(null);
-            setLastShotReadout(
-              `${opponent.name} ${attemptNum === 1 ? '1st' : '2nd'} Serve Fault · ${faultDesc}`
-            );
-            setStatusHeadline(
-              attemptNum === 1
-                ? `${opponent.name} 1st Serve Fault — 2nd Serve coming`
-                : `${opponent.name} Double Fault!`
-            );
-            flightResolveMetaRef.current = null;
-            pendingPostFlightRef.current = () => {
-              if (attemptNum === 1) {
-                prepareAISecondServe(faultDesc);
-              } else {
-                concludePoint(
-                  'player',
-                  `${opponent.name} Double Fault`,
-                  `${opponent.name} missed 2nd serve long · ${faultDesc}`
-                );
-              }
-            };
-            setPhaseSafe('BALL_IN_FLIGHT');
-          } else if (serve.userHandlesServe) {
-            // User-controlled reaction moment!
-            const windowMs = serve.reactionWindowMs;
-            timerStartRef.current = now;
-            timerTotalRef.current = windowMs;
-            timerDeadlineRef.current = now + windowMs;
-            lastTickRef.current = false;
-            setIncomingSpeedMph(serve.outcome.speedMph);
-            setIncomingPostBounce(
-              serve.outcome.postBounceSpeedMph && serve.outcome.postBounceTimeMs
-                ? {
-                    speedMph: serve.outcome.postBounceSpeedMph,
-                    timeMs: serve.outcome.postBounceTimeMs,
-                  }
-                : null
-            );
-            setCountdownTotalMs(windowMs);
-            setCountdownMs(windowMs);
-            setStatusHeadline(
-              serve.isServeAndVolley
-                ? `REACT NOW — ${opponent.name} Serve & Volley (${serve.outcome.speedMph} mph)`
-                : `REACT NOW — ${serve.outcome.speedMph} mph (${serveAttemptRef.current === 1 ? '1st' : '2nd'} Serve)`
-            );
-            setPhaseSafe('AI_SERVE_REACT');
-          } else {
-            // Execute pre-set return automatically!
-            const serveVisual = getServeVisualDirection(serve.zone, side, false);
-            const serveDesc = `${serveVisual.arrow} ${serveVisual.label} · ${serve.outcome.speedMph} mph`;
-            const activePos = returnPositionRef.current;
-            // Small chance of an outright ace on fast corner auto-played serves.
-            // Middle serves NEVER produce an ace unless the returner intentionally guessed Left or Right.
-            const autoAceChance =
-              serve.zone === 'middle'
-                ? 0
-                : serve.outcome.speedBucket === 'fast'
-                  ? activePos === 'deep'
-                    ? 0.08
-                    : activePos === 'up'
-                      ? 0.2
-                      : 0.14
-                  : 0.03;
-            const isAutoAce = Math.random() < autoAceChance;
-
-            playerTargetPosRef.current = {
-              x: isAutoAce
-                ? playerPosRef.current.x + (serve.flight.end.x - playerPosRef.current.x) * 0.4
-                : Math.max(-6.3, Math.min(6.3, serve.flight.end.x)),
-              z: Math.max(-14.2, Math.min(-9.2, serve.flight.end.z - 0.2)),
-            };
-            setIncomingSpeedMph(serve.outcome.speedMph);
-            setLastShotReadout(
-              `${opponent.name} Serve${serve.isServeAndVolley ? ' & Volley' : ''} · ${serveDesc}`
-            );
-            setStatusHeadline(
-              serve.isServeAndVolley
-                ? `${opponent.name} Serve & Volley — rushing the net!`
-                : 'Pre-set auto-play · Tracking serve'
-            );
-
-            flightResolveMetaRef.current = {
-              waitForPlayer: !isAutoAce,
-              isWinner: isAutoAce,
-              outOfReachDetail: serveDesc,
-              chaseElapsedMs: 0,
-            };
-            pendingPostFlightRef.current = () => {
-              setIncomingSpeedMph(null);
-              if (isAutoAce) {
-                concludePoint('ai', `${opponent.name} Service Ace`, `${opponent.name} served ${serveDesc}`);
-                return;
-              }
-              // Occasionally hand a clean return dictation opportunity on a softer 2nd serve
-              if (serveAttemptRef.current === 2 && Math.random() < 0.35) {
-                openDictationChoice(
-                  serve.flight.end.x,
-                  serve.flight.end.z,
-                  'return',
-                  'Dictate 2nd-Serve Return',
-                  'long',
-                  serve.outcome.speedBucket
-                );
-                return;
-              }
-              executeAutoPlayerShot(
-                { x: playerPosRef.current.x, y: 1.0, z: serve.flight.end.z },
-                'return'
+        if (curPhase === 'BALL_IN_FLIGHT' && activeFl) {
+          const remainingSec = Math.max(0.07, (activeFl.durationMs - activeFl.elapsedMs) / 1000);
+          if (activeFl.actor === 'player') {
+            if (resolveMeta?.isWinner || resolveMeta?.aiCouldNotReach) {
+              aiMaxSpeedMps = 6.0;
+              aiAccelMps2 = 22;
+            } else if (resolveMeta?.waitForAI) {
+              const distToAI = Math.hypot(
+                aiTargetPosRef.current.x - aiPosRef.current.x,
+                aiTargetPosRef.current.z - aiPosRef.current.z
               );
+              aiMaxSpeedMps = Math.max(8.0, Math.min(15.5, (distToAI / remainingSec) * 1.24));
+              aiAccelMps2 = 52;
+            }
+          } else if (activeFl.actor === 'ai') {
+            if (resolveMeta?.isWinner || resolveMeta?.playerCouldNotReach) {
+              playerMaxSpeedMps = 6.0;
+              playerAccelMps2 = 22;
+            } else if (resolveMeta?.waitForPlayer) {
+              const distToPlayer = Math.hypot(
+                playerTargetPosRef.current.x - playerPosRef.current.x,
+                playerTargetPosRef.current.z - playerPosRef.current.z
+              );
+              playerMaxSpeedMps = Math.max(8.0, Math.min(15.5, (distToPlayer / remainingSec) * 1.24));
+              playerAccelMps2 = 52;
+            }
+          }
+        }
+
+        const freezeAI = curPhase === 'BALL_IN_FLIGHT' && resolveMeta?.freezeDefender === 'ai';
+        const freezePlayer = curPhase === 'BALL_IN_FLIGHT' && resolveMeta?.freezeDefender === 'player';
+
+        if (freezeAI) {
+          aiVelRef.current = { vx: 0, vz: 0 };
+        } else {
+          stepPlayerMovement(
+            aiPosRef.current,
+            aiVelRef.current,
+            aiTargetPosRef.current,
+            dt,
+            aiMaxSpeedMps,
+            aiAccelMps2
+          );
+        }
+
+        if (freezePlayer) {
+          playerVelRef.current = { vx: 0, vz: 0 };
+        } else {
+          stepPlayerMovement(
+            playerPosRef.current,
+            playerVelRef.current,
+            playerTargetPosRef.current,
+            dt,
+            playerMaxSpeedMps,
+            playerAccelMps2
+          );
+        }
+
+        if (aiSwingRef.current > 0) {
+          aiSwingRef.current = Math.max(0, aiSwingRef.current - dt / 195);
+        }
+        if (playerSwingRef.current > 0) {
+          playerSwingRef.current = Math.max(0, playerSwingRef.current - dt / 195);
+        }
+
+        if (bounceMarkRef.current) {
+          bounceMarkRef.current.ageMs += dt;
+        }
+
+        if (curPhase === 'POINT_READY') {
+          readyElapsedRef.current += dt;
+          if (readyElapsedRef.current >= READY_DURATION_MS) {
+            const preferredServeId =
+              serveAttemptRef.current === 1 ? activeSequenceRef.current?.openingServeId : undefined;
+            const effectiveReturnPos: ReturnPosition =
+              serveAttemptRef.current === 1 && returnPositionRef.current === 'up'
+                ? 'standard'
+                : returnPositionRef.current;
+            const generatedServe = generateAIServe(
+              opponent,
+              side,
+              serveAttemptRef.current,
+              effectiveReturnPos,
+              preferredServeId
+            );
+            pendingServeRef.current = {
+              zone: generatedServe.zone,
+              flight: generatedServe.flight,
+              outcome: generatedServe.outcome,
+              aiStartX: generatedServe.aiStartX,
+              receiverStartX: generatedServe.receiverStartX,
+              isServeAndVolley: generatedServe.isServeAndVolley,
             };
-            setPhaseSafe('BALL_IN_FLIGHT');
+            aiTossElapsedRef.current = 0;
+            setStatusHeadline(
+              `Auto-play · ${opponent.name} tossing (${serveAttemptRef.current === 1 ? '1st' : '2nd'} Serve)`
+            );
+            setPhaseSafe('AI_SERVE_TOSS');
           }
-        }
-      } else if (curPhase === 'AI_SERVE_REACT') {
-        const elapsedMs = now - timerStartRef.current;
-        const remaining = Math.max(0, timerDeadlineRef.current - now);
-        setCountdownMs(remaining);
+        } else if (curPhase === 'AI_SERVE_TOSS' && pendingServeRef.current) {
+          aiTossElapsedRef.current += dt;
+          const u = Math.min(1, aiTossElapsedRef.current / TOSS_DURATION_MS);
+          const serve = pendingServeRef.current;
 
-        if (remaining < timerTotalRef.current * 0.45 && !lastTickRef.current) {
-          lastTickRef.current = true;
-          soundEngine.playTick(true);
-        }
+          const cueOffset =
+            serve.zone === 'out_wide'
+              ? side === 'deuce'
+                ? 0.22
+                : -0.22
+              : serve.zone === 'down_the_t'
+                ? side === 'deuce'
+                  ? -0.14
+                  : 0.14
+                : 0;
 
-        if (flightRef.current) {
+          aiTossBall = {
+            x: serve.aiStartX + cueOffset * u,
+            y: 1.55 + Math.sin(u * Math.PI * 0.72) * 1.45,
+            z: 11.75,
+          };
+
+          if (aiTossElapsedRef.current >= TOSS_DURATION_MS) {
+            if (serve.outcome.isError) {
+              aiSwingRef.current = 1;
+              soundEngine.playHit('serve');
+              flightRef.current = serve.flight;
+              ballTrailRef.current = [];
+              bounceMarkRef.current = null;
+
+              const serveVisual = getServeVisualDirection(serve.zone, side, false);
+              const faultDesc = `${serveVisual.arrow} ${serveVisual.label} · ${serve.outcome.speedMph} mph`;
+              const attemptNum = serveAttemptRef.current;
+              setIncomingSpeedMph(null);
+              setLastShotReadout(
+                `${opponent.name} ${attemptNum === 1 ? '1st' : '2nd'} Serve Fault · ${faultDesc}`
+              );
+              setStatusHeadline(
+                attemptNum === 1
+                  ? `${opponent.name} 1st Serve Fault — 2nd Serve coming`
+                  : `${opponent.name} Double Fault!`
+              );
+              flightResolveMetaRef.current = null;
+              pendingPostFlightRef.current = () => {
+                if (attemptNum === 1) {
+                  prepareAISecondServe(faultDesc);
+                } else {
+                  concludePoint(
+                    'player',
+                    `${opponent.name} Double Fault`,
+                    `${opponent.name} missed 2nd serve long · ${faultDesc}`
+                  );
+                }
+              };
+              setPhaseSafe('BALL_IN_FLIGHT');
+            } else {
+              // Computer always handles reacting to opponent serves automatically
+              aiSwingRef.current = 1;
+              soundEngine.playHit('serve');
+              flightRef.current = serve.flight;
+              ballTrailRef.current = [];
+              bounceMarkRef.current = null;
+
+              if (serve.isServeAndVolley) {
+                aiAtNetRef.current = true;
+                aiTargetPosRef.current = { x: serve.aiStartX * 0.45, z: NET_Z_AI };
+              }
+
+              const serveVisual = getServeVisualDirection(serve.zone, side, false);
+              const serveDesc = `${serveVisual.arrow} ${serveVisual.label} · ${serve.outcome.speedMph} mph`;
+              const activePos = returnPositionRef.current;
+              const autoAceChance =
+                serve.zone === 'middle'
+                  ? 0
+                  : serve.outcome.speedBucket === 'fast'
+                    ? activePos === 'deep'
+                      ? 0.08
+                      : activePos === 'up'
+                        ? 0.2
+                        : 0.14
+                    : 0.03;
+              const isAutoAce = Math.random() < autoAceChance;
+
+              playerTargetPosRef.current = {
+                x: isAutoAce
+                  ? playerPosRef.current.x + (serve.flight.end.x - playerPosRef.current.x) * 0.4
+                  : Math.max(-6.3, Math.min(6.3, serve.flight.end.x)),
+                z: Math.max(-14.2, Math.min(-9.2, serve.flight.end.z - 0.2)),
+              };
+              setIncomingSpeedMph(serve.outcome.speedMph);
+              setLastShotReadout(
+                `${opponent.name} Serve${serve.isServeAndVolley ? ' & Volley' : ''} · ${serveDesc}`
+              );
+              setStatusHeadline(
+                serve.isServeAndVolley
+                  ? `${opponent.name} Serve & Volley — rushing the net!`
+                  : 'Auto-play · Computer tracking serve'
+              );
+
+              flightResolveMetaRef.current = {
+                waitForPlayer: !isAutoAce,
+                isWinner: isAutoAce,
+                outOfReachDetail: serveDesc,
+                chaseElapsedMs: 0,
+              };
+              pendingPostFlightRef.current = () => {
+                setIncomingSpeedMph(null);
+                if (isAutoAce) {
+                  concludePoint('ai', `${opponent.name} Service Ace`, `${opponent.name} served ${serveDesc}`);
+                  return;
+                }
+                // Offer a clean return dictation opportunity on softer 2nd serves or when due for a decision
+                if (
+                  (serveAttemptRef.current === 2 && Math.random() < 0.45) ||
+                  (pointsWithoutChoiceRef.current >= 1 && Math.random() < 0.55)
+                ) {
+                  openDictationChoice(
+                    serve.flight.end.x,
+                    serve.flight.end.z,
+                    'return',
+                    serveAttemptRef.current === 2 ? 'Dictate 2nd-Serve Return' : 'Dictate Return',
+                    'long',
+                    serve.outcome.speedBucket
+                  );
+                  return;
+                }
+                executeAutoPlayerShot(
+                  { x: playerPosRef.current.x, y: 1.0, z: serve.flight.end.z },
+                  'return'
+                );
+              };
+              setPhaseSafe('BALL_IN_FLIGHT');
+            }
+          }
+        } else if (curPhase === 'PLAYER_SERVE_CHOOSE') {
+          const remaining = Math.max(0, timerDeadlineRef.current - now);
+          setCountdownMs(remaining);
+
+          if (remaining < 2500 && !lastTickRef.current) {
+            lastTickRef.current = true;
+            soundEngine.playTick(true);
+          }
+
+          if (remaining <= 0) {
+            handlePlayerServe(null, true);
+          }
+        } else if (curPhase === 'PLAYER_DICTATE') {
+          const remaining = Math.max(0, timerDeadlineRef.current - now);
+          setCountdownMs(remaining);
+
+          if (remaining < 2500 && !lastTickRef.current) {
+            lastTickRef.current = true;
+            soundEngine.playTick(true);
+          }
+
+          const strikeX = dictationStanceRef.current?.ballStrikeX ?? playerPosRef.current.x;
+          const strikeZ = (dictationStanceRef.current?.playerPosZ ?? -11.35) + 0.35;
+          const baseY = dictationStanceRef.current?.stance === 'net_volley' ? 1.32 : 1.05;
+          ballPosRef.current = {
+            x: strikeX,
+            y: baseY + Math.sin(now * 0.008) * 0.04,
+            z: strikeZ,
+          };
+
+          if (remaining <= 0) {
+            handleDictateShot(null, true);
+          }
+        } else if (curPhase === 'BALL_IN_FLIGHT' && flightRef.current) {
           const fl = flightRef.current;
-          fl.elapsedMs = elapsedMs;
-          const frac = Math.min(0.98, elapsedMs / fl.durationMs);
+          const prevFrac = Math.min(1, fl.elapsedMs / fl.durationMs);
+          fl.elapsedMs += dt;
+          const frac = Math.min(1, fl.elapsedMs / fl.durationMs);
           const bounceFrac = fl.bounceTimeMs / fl.durationMs;
-
           const sampled = sampleBallFlight(
             fl.start,
             fl.bounce,
@@ -3423,326 +2757,221 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
             fl.peakHeight,
             frac,
             bounceFrac,
-            0.26,
+            0.25,
             Boolean(fl.noBounce)
           );
           ballPosRef.current = sampled.pos;
-          ballTrailRef.current = [...ballTrailRef.current.slice(-11), sampled.pos];
+          if (prevFrac < 1) {
+            ballTrailRef.current = [...ballTrailRef.current.slice(-12), sampled.pos];
+          }
+
           if (sampled.bounced && !fl.hasBounced) {
             fl.hasBounced = true;
             bounceMarkRef.current = { x: fl.bounce.x, z: fl.bounce.z, ageMs: 0 };
             soundEngine.playBounce();
           }
-        }
 
-        if (remaining <= 0) {
-          handleServeReaction(null, true);
-        }
-      } else if (curPhase === 'PLAYER_DICTATE') {
-        const remaining = Math.max(0, timerDeadlineRef.current - now);
-        setCountdownMs(remaining);
+          if (frac >= 1) {
+            const meta = flightResolveMetaRef.current;
+            if (fl.actor === 'player' && meta?.waitForAI) {
+              const distToTarget = Math.hypot(
+                aiPosRef.current.x - aiTargetPosRef.current.x,
+                aiPosRef.current.z - aiTargetPosRef.current.z
+              );
 
-        const strikeX = dictationStanceRef.current?.ballStrikeX ?? playerPosRef.current.x;
-        const strikeZ = (dictationStanceRef.current?.playerPosZ ?? -11.35) + 0.35;
-        const baseY = dictationStanceRef.current?.stance === 'net_volley' ? 1.32 : 1.05;
-        ballPosRef.current = {
-          x: strikeX,
-          y: baseY + Math.sin(now * 0.008) * 0.04,
-          z: strikeZ,
-        };
-
-        if (remaining <= 0) {
-          handleDictateShot(null, true);
-        }
-      } else if (curPhase === 'DIRECTION_CONFIRM') {
-        const remaining = Math.max(0, timerDeadlineRef.current - now);
-        setCountdownMs(remaining);
-
-        if (remaining < 5000 && !lastTickRef.current) {
-          lastTickRef.current = true;
-          soundEngine.playTick(false);
-        }
-
-        if (dictationStanceRef.current) {
-          ballPosRef.current = {
-            x: dictationStanceRef.current.ballStrikeX,
-            y: dictationStanceRef.current.stance === 'net_volley' ? 1.32 : 1.04,
-            z: dictationStanceRef.current.playerPosZ + 0.35,
-          };
-        } else if (directionPromptKindRef.current === 'anticipate') {
-          ballPosRef.current = {
-            x: aiPosRef.current.x,
-            y: aiAtNetRef.current ? 1.32 : 1.04,
-            z: aiPosRef.current.z - 0.3,
-          };
-        }
-
-        if (remaining <= 0) {
-          handleConfirmDirection();
-        }
-      } else if (curPhase === 'PLAYER_ANTICIPATE') {
-        const elapsedMs = now - timerStartRef.current;
-        const remaining = Math.max(0, timerDeadlineRef.current - now);
-        setCountdownMs(remaining);
-
-        if (remaining < timerTotalRef.current * 0.45 && !lastTickRef.current) {
-          lastTickRef.current = true;
-          soundEngine.playTick(true);
-        }
-
-        if (flightRef.current) {
-          const fl = flightRef.current;
-          fl.elapsedMs = elapsedMs;
-          const frac = Math.min(0.98, elapsedMs / fl.durationMs);
-          const bounceFrac = fl.bounceTimeMs / fl.durationMs;
-
-          const sampled = sampleBallFlight(
-            fl.start,
-            fl.bounce,
-            fl.end,
-            fl.peakHeight,
-            frac,
-            bounceFrac,
-            0.24,
-            Boolean(fl.noBounce)
-          );
-          ballPosRef.current = sampled.pos;
-          ballTrailRef.current = [...ballTrailRef.current.slice(-11), sampled.pos];
-          if (sampled.bounced && !fl.hasBounced) {
-            fl.hasBounced = true;
-            bounceMarkRef.current = { x: fl.bounce.x, z: fl.bounce.z, ageMs: 0 };
-            soundEngine.playBounce();
-          }
-        }
-
-        if (remaining <= 0) {
-          handleAnticipateGuess(null, true);
-        }
-      } else if (curPhase === 'BALL_IN_FLIGHT' && flightRef.current) {
-        const fl = flightRef.current;
-        const prevFrac = Math.min(1, fl.elapsedMs / fl.durationMs);
-        fl.elapsedMs += dt;
-        const frac = Math.min(1, fl.elapsedMs / fl.durationMs);
-        const bounceFrac = fl.bounceTimeMs / fl.durationMs;
-        const sampled = sampleBallFlight(
-          fl.start,
-          fl.bounce,
-          fl.end,
-          fl.peakHeight,
-          frac,
-          bounceFrac,
-          0.25,
-          Boolean(fl.noBounce)
-        );
-        ballPosRef.current = sampled.pos;
-        if (prevFrac < 1) {
-          ballTrailRef.current = [...ballTrailRef.current.slice(-12), sampled.pos];
-        }
-
-        if (sampled.bounced && !fl.hasBounced) {
-          fl.hasBounced = true;
-          bounceMarkRef.current = { x: fl.bounce.x, z: fl.bounce.z, ageMs: 0 };
-          soundEngine.playBounce();
-        }
-
-        if (frac >= 1) {
-          const meta = flightResolveMetaRef.current;
-          if (fl.actor === 'player' && meta?.waitForAI) {
-            const distToTarget = Math.hypot(
-              aiPosRef.current.x - aiTargetPosRef.current.x,
-              aiPosRef.current.z - aiTargetPosRef.current.z
-            );
-
-            if (meta.chaseElapsedMs === 0) {
-              if (!meta.isWinner && meta.canBeOutOfReachWinner && distToTarget > 2.2) {
-                meta.aiCouldNotReach = true;
+              if (meta.chaseElapsedMs === 0) {
+                if (!meta.isWinner && meta.canBeOutOfReachWinner && distToTarget > 2.2) {
+                  meta.aiCouldNotReach = true;
+                }
               }
-            }
-            meta.chaseElapsedMs += dt;
+              meta.chaseElapsedMs += dt;
 
-            if (meta.isWinner || meta.aiCouldNotReach) {
-              if (!fl.hasBounced && !fl.noBounce) {
-                fl.hasBounced = true;
-                bounceMarkRef.current = { x: fl.bounce.x, z: fl.bounce.z, ageMs: 0 };
-                soundEngine.playBounce();
-              }
-              const winnerDwellMs = fl.isVolley ? 360 : 300;
-              const carryT = Math.min(1, meta.chaseElapsedMs / winnerDwellMs);
-              const dirX = fl.end.x - fl.bounce.x;
-              const dirZ = fl.end.z - fl.bounce.z;
-              const dirLen = Math.hypot(dirX, dirZ) || 1;
-              if (meta.isDropVolleyWinner || fl.isDropVolley) {
-                ballPosRef.current = {
-                  x: fl.end.x + (dirX / dirLen) * carryT * 0.26,
-                  y: Math.max(0.08, 0.26 - carryT * 0.18),
-                  z: fl.end.z + (dirZ / dirLen) * carryT * 0.26,
-                };
+              if (meta.isWinner || meta.aiCouldNotReach) {
+                if (!fl.hasBounced && !fl.noBounce) {
+                  fl.hasBounced = true;
+                  bounceMarkRef.current = { x: fl.bounce.x, z: fl.bounce.z, ageMs: 0 };
+                  soundEngine.playBounce();
+                }
+                const winnerDwellMs = fl.isVolley ? 280 : 230;
+                const carryT = Math.min(1, meta.chaseElapsedMs / winnerDwellMs);
+                const dirX = fl.end.x - fl.bounce.x;
+                const dirZ = fl.end.z - fl.bounce.z;
+                const dirLen = Math.hypot(dirX, dirZ) || 1;
+                if (meta.isDropVolleyWinner || fl.isDropVolley) {
+                  ballPosRef.current = {
+                    x: fl.end.x + (dirX / dirLen) * carryT * 0.26,
+                    y: Math.max(0.08, 0.26 - carryT * 0.18),
+                    z: fl.end.z + (dirZ / dirLen) * carryT * 0.26,
+                  };
+                } else {
+                  const carryDist = fl.isVolley ? 0.78 : 1.4;
+                  ballPosRef.current = {
+                    x: fl.end.x + (dirX / dirLen) * carryT * carryDist,
+                    y: Math.max(0.22, fl.end.y - carryT * 0.48),
+                    z: fl.end.z + (dirZ / dirLen) * carryT * carryDist,
+                  };
+                }
+
+                const doneWinnerDwell = meta.isWinner
+                  ? meta.chaseElapsedMs >= winnerDwellMs
+                  : distToTarget <= 0.35 || meta.chaseElapsedMs >= winnerDwellMs;
+                if (doneWinnerDwell) {
+                  const callback = pendingPostFlightRef.current;
+                  const unreached = meta.aiCouldNotReach;
+                  const detail = meta.outOfReachDetail ?? fl.label;
+                  pendingPostFlightRef.current = null;
+                  flightResolveMetaRef.current = null;
+                  flightRef.current = null;
+
+                  if (unreached) {
+                    concludePoint(
+                      'player',
+                      'Clean Winner',
+                      `${opponent.name} couldn't reach the ball · ${detail}`
+                    );
+                  } else if (callback) {
+                    callback();
+                  }
+                }
               } else {
-                const carryDist = fl.isVolley ? 0.78 : 1.4;
-                ballPosRef.current = {
-                  x: fl.end.x + (dirX / dirLen) * carryT * carryDist,
-                  y: Math.max(0.22, fl.end.y - carryT * 0.48),
-                  z: fl.end.z + (dirZ / dirLen) * carryT * carryDist,
-                };
+                // Keep ball at strike contact until AI physically reaches the ball — never phantom-hit from afar
+                ballPosRef.current = { ...fl.end };
+                if (distToTarget <= 0.42) {
+                  const callback = pendingPostFlightRef.current;
+                  pendingPostFlightRef.current = null;
+                  flightResolveMetaRef.current = null;
+                  flightRef.current = null;
+                  if (callback) callback();
+                } else if (meta.chaseElapsedMs >= 300) {
+                  const callback = pendingPostFlightRef.current;
+                  const stillFar = distToTarget > 1.35 && Boolean(meta.canBeOutOfReachWinner);
+                  const detail = meta.outOfReachDetail ?? fl.label;
+                  pendingPostFlightRef.current = null;
+                  flightResolveMetaRef.current = null;
+                  flightRef.current = null;
+
+                  if (stillFar) {
+                    concludePoint(
+                      'player',
+                      'Clean Winner',
+                      `${opponent.name} couldn't catch up to the ball · ${detail}`
+                    );
+                  } else {
+                    aiPosRef.current.x = aiTargetPosRef.current.x;
+                    aiPosRef.current.z = aiTargetPosRef.current.z;
+                    aiVelRef.current = { vx: 0, vz: 0 };
+                    if (callback) callback();
+                  }
+                }
               }
+            } else if (fl.actor === 'ai' && meta?.waitForPlayer) {
+              const distToTarget = Math.hypot(
+                playerPosRef.current.x - playerTargetPosRef.current.x,
+                playerPosRef.current.z - playerTargetPosRef.current.z
+              );
 
-              const doneWinnerDwell = meta.isWinner
-                ? meta.chaseElapsedMs >= winnerDwellMs
-                : distToTarget <= 0.35 || meta.chaseElapsedMs >= winnerDwellMs;
-              if (doneWinnerDwell) {
-                const callback = pendingPostFlightRef.current;
-                const unreached = meta.aiCouldNotReach;
-                const detail = meta.outOfReachDetail ?? fl.label;
-                pendingPostFlightRef.current = null;
-                flightResolveMetaRef.current = null;
-                flightRef.current = null;
+              if (meta.chaseElapsedMs === 0) {
+                if (!meta.isWinner && meta.canPlayerMissOutOfReach && distToTarget > 2.3) {
+                  meta.playerCouldNotReach = true;
+                }
+              }
+              meta.chaseElapsedMs += dt;
 
-                if (unreached) {
-                  concludePoint(
-                    'player',
-                    'Clean Winner',
-                    `${opponent.name} couldn't reach the ball · ${detail}`
-                  );
-                } else if (callback) {
-                  callback();
+              if (meta.isWinner || meta.playerCouldNotReach) {
+                if (!fl.hasBounced && !fl.noBounce) {
+                  fl.hasBounced = true;
+                  bounceMarkRef.current = { x: fl.bounce.x, z: fl.bounce.z, ageMs: 0 };
+                  soundEngine.playBounce();
+                }
+                const winnerDwellMs = fl.isVolley ? 280 : 230;
+                const carryT = Math.min(1, meta.chaseElapsedMs / winnerDwellMs);
+                const dirX = fl.end.x - fl.bounce.x;
+                const dirZ = fl.end.z - fl.bounce.z;
+                const dirLen = Math.hypot(dirX, dirZ) || 1;
+                if (meta.isDropVolleyWinner || fl.isDropVolley) {
+                  ballPosRef.current = {
+                    x: fl.end.x + (dirX / dirLen) * carryT * 0.26,
+                    y: Math.max(0.08, 0.26 - carryT * 0.18),
+                    z: fl.end.z + (dirZ / dirLen) * carryT * 0.26,
+                  };
+                } else {
+                  const carryDist = fl.isVolley ? 0.78 : 1.4;
+                  ballPosRef.current = {
+                    x: fl.end.x + (dirX / dirLen) * carryT * carryDist,
+                    y: Math.max(0.22, fl.end.y - carryT * 0.48),
+                    z: fl.end.z + (dirZ / dirLen) * carryT * carryDist,
+                  };
+                }
+
+                const doneWinnerDwell = meta.isWinner
+                  ? meta.chaseElapsedMs >= winnerDwellMs
+                  : distToTarget <= 0.35 || meta.chaseElapsedMs >= winnerDwellMs;
+                if (doneWinnerDwell) {
+                  const callback = pendingPostFlightRef.current;
+                  const unreached = meta.playerCouldNotReach;
+                  const detail = meta.outOfReachDetail ?? fl.label;
+                  pendingPostFlightRef.current = null;
+                  flightResolveMetaRef.current = null;
+                  flightRef.current = null;
+
+                  if (unreached) {
+                    concludePoint(
+                      'ai',
+                      `${opponent.name} Clean Winner`,
+                      `Out of reach · ${detail}`
+                    );
+                  } else if (callback) {
+                    callback();
+                  }
+                }
+              } else {
+                // Hold at contact until the player character physically reaches the ball before hitting or dictating
+                ballPosRef.current = { ...fl.end };
+                if (distToTarget <= 0.42) {
+                  const callback = pendingPostFlightRef.current;
+                  pendingPostFlightRef.current = null;
+                  flightResolveMetaRef.current = null;
+                  flightRef.current = null;
+                  if (callback) callback();
+                } else if (meta.chaseElapsedMs >= 300) {
+                  const callback = pendingPostFlightRef.current;
+                  const stillFar = distToTarget > 1.45 && Boolean(meta.canPlayerMissOutOfReach);
+                  const detail = meta.outOfReachDetail ?? fl.label;
+                  pendingPostFlightRef.current = null;
+                  flightResolveMetaRef.current = null;
+                  flightRef.current = null;
+
+                  if (stillFar) {
+                    concludePoint(
+                      'ai',
+                      `${opponent.name} Clean Winner`,
+                      `Couldn't reach the ball in time · ${detail}`
+                    );
+                  } else {
+                    playerPosRef.current.x = playerTargetPosRef.current.x;
+                    playerPosRef.current.z = playerTargetPosRef.current.z;
+                    playerVelRef.current = { vx: 0, vz: 0 };
+                    if (callback) callback();
+                  }
                 }
               }
             } else {
-              // Keep ball at strike contact until AI physically reaches the ball — never phantom-hit from afar
-              ballPosRef.current = { ...fl.end };
-              if (distToTarget <= 0.42) {
-                const callback = pendingPostFlightRef.current;
-                pendingPostFlightRef.current = null;
-                flightResolveMetaRef.current = null;
-                flightRef.current = null;
-                if (callback) callback();
-              } else if (meta.chaseElapsedMs >= 380) {
-                const callback = pendingPostFlightRef.current;
-                const stillFar = distToTarget > 1.35 && Boolean(meta.canBeOutOfReachWinner);
-                const detail = meta.outOfReachDetail ?? fl.label;
-                pendingPostFlightRef.current = null;
-                flightResolveMetaRef.current = null;
-                flightRef.current = null;
-
-                if (stillFar) {
-                  concludePoint(
-                    'player',
-                    'Clean Winner',
-                    `${opponent.name} couldn't catch up to the ball · ${detail}`
-                  );
-                } else {
-                  aiPosRef.current.x = aiTargetPosRef.current.x;
-                  aiPosRef.current.z = aiTargetPosRef.current.z;
-                  aiVelRef.current = { vx: 0, vz: 0 };
-                  if (callback) callback();
-                }
-              }
+              const callback = pendingPostFlightRef.current;
+              pendingPostFlightRef.current = null;
+              flightResolveMetaRef.current = null;
+              flightRef.current = null;
+              if (callback) callback();
             }
-          } else if (fl.actor === 'ai' && meta?.waitForPlayer) {
-            const distToTarget = Math.hypot(
-              playerPosRef.current.x - playerTargetPosRef.current.x,
-              playerPosRef.current.z - playerTargetPosRef.current.z
-            );
-
-            if (meta.chaseElapsedMs === 0) {
-              if (!meta.isWinner && meta.canPlayerMissOutOfReach && distToTarget > 2.3) {
-                meta.playerCouldNotReach = true;
-              }
-            }
-            meta.chaseElapsedMs += dt;
-
-            if (meta.isWinner || meta.playerCouldNotReach) {
-              if (!fl.hasBounced && !fl.noBounce) {
-                fl.hasBounced = true;
-                bounceMarkRef.current = { x: fl.bounce.x, z: fl.bounce.z, ageMs: 0 };
-                soundEngine.playBounce();
-              }
-              const winnerDwellMs = fl.isVolley ? 360 : 300;
-              const carryT = Math.min(1, meta.chaseElapsedMs / winnerDwellMs);
-              const dirX = fl.end.x - fl.bounce.x;
-              const dirZ = fl.end.z - fl.bounce.z;
-              const dirLen = Math.hypot(dirX, dirZ) || 1;
-              if (meta.isDropVolleyWinner || fl.isDropVolley) {
-                ballPosRef.current = {
-                  x: fl.end.x + (dirX / dirLen) * carryT * 0.26,
-                  y: Math.max(0.08, 0.26 - carryT * 0.18),
-                  z: fl.end.z + (dirZ / dirLen) * carryT * 0.26,
-                };
-              } else {
-                const carryDist = fl.isVolley ? 0.78 : 1.4;
-                ballPosRef.current = {
-                  x: fl.end.x + (dirX / dirLen) * carryT * carryDist,
-                  y: Math.max(0.22, fl.end.y - carryT * 0.48),
-                  z: fl.end.z + (dirZ / dirLen) * carryT * carryDist,
-                };
-              }
-
-              const doneWinnerDwell = meta.isWinner
-                ? meta.chaseElapsedMs >= winnerDwellMs
-                : distToTarget <= 0.35 || meta.chaseElapsedMs >= winnerDwellMs;
-              if (doneWinnerDwell) {
-                const callback = pendingPostFlightRef.current;
-                const unreached = meta.playerCouldNotReach;
-                const detail = meta.outOfReachDetail ?? fl.label;
-                pendingPostFlightRef.current = null;
-                flightResolveMetaRef.current = null;
-                flightRef.current = null;
-
-                if (unreached) {
-                  concludePoint(
-                    'ai',
-                    `${opponent.name} Clean Winner`,
-                    `Out of reach · ${detail}`
-                  );
-                } else if (callback) {
-                  callback();
-                }
-              }
-            } else {
-              // Hold at contact until the player character physically reaches the ball before hitting or popping up Dictation
-              ballPosRef.current = { ...fl.end };
-              if (distToTarget <= 0.42) {
-                const callback = pendingPostFlightRef.current;
-                pendingPostFlightRef.current = null;
-                flightResolveMetaRef.current = null;
-                flightRef.current = null;
-                if (callback) callback();
-              } else if (meta.chaseElapsedMs >= 380) {
-                const callback = pendingPostFlightRef.current;
-                const stillFar = distToTarget > 1.45 && Boolean(meta.canPlayerMissOutOfReach);
-                const detail = meta.outOfReachDetail ?? fl.label;
-                pendingPostFlightRef.current = null;
-                flightResolveMetaRef.current = null;
-                flightRef.current = null;
-
-                if (stillFar) {
-                  concludePoint(
-                    'ai',
-                    `${opponent.name} Clean Winner`,
-                    `Couldn't reach the ball in time · ${detail}`
-                  );
-                } else {
-                  playerPosRef.current.x = playerTargetPosRef.current.x;
-                  playerPosRef.current.z = playerTargetPosRef.current.z;
-                  playerVelRef.current = { vx: 0, vz: 0 };
-                  if (callback) callback();
-                }
-              }
-            }
-          } else {
-            const callback = pendingPostFlightRef.current;
-            pendingPostFlightRef.current = null;
-            flightResolveMetaRef.current = null;
-            flightRef.current = null;
-            if (callback) callback();
           }
         }
       }
 
-      // Smooth dynamic camera tracking (Follow Cam, First-Person POV, or Fixed Cam)
+      // Smooth dynamic camera tracking (First-Person POV, Follow Cam, or Fixed Cam)
       const activeCamMode = cameraModeRef.current;
       const isStaticOverview = curPhase === 'POINT_CONFIRM' || curPhase === 'MATCH_OVER';
-      const isReviewingPaths = curPhase === 'DIRECTION_CONFIRM';
+      const isReviewingPaths =
+        curPhase === 'PLAYER_DICTATE' || curPhase === 'PLAYER_SERVE_CHOOSE';
+      const isDictatingPhase = isReviewingPaths;
       const activeBall = ballPosRef.current;
 
       if (activeCamMode === 'first_person') {
@@ -3755,7 +2984,7 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
         const targetLookX = isStaticOverview
           ? aiPosRef.current.x * 0.25
           : isReviewingPaths
-            ? directionPromptKindRef.current === 'dictate'
+            ? isDictatingPhase
               ? 0
               : aiPosRef.current.x * 0.35
             : Math.max(
@@ -3772,7 +3001,7 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
         const targetCamX =
           isFollow && !isStaticOverview
             ? isReviewingPaths
-              ? directionPromptKindRef.current === 'dictate'
+              ? isDictatingPhase
                 ? playerPosRef.current.x * 0.42
                 : playerPosRef.current.x * 0.22
               : Math.max(
@@ -3815,36 +3044,18 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
             followCamera: activeCamMode === 'follow',
             cameraMode: activeCamMode,
             cameraLookX: cameraLookXRef.current,
-            highlightServeZones:
-              (curPhase === 'READY_COUNTDOWN' &&
-                readyCountdownKindRef.current === 'serve_return') ||
-              (curPhase === 'POINT_READY' && nextAIServeIsUserChoiceRef.current) ||
-              (curPhase === 'AI_SERVE_TOSS' && nextAIServeIsUserChoiceRef.current) ||
-              curPhase === 'AI_SERVE_REACT' ||
-              curPhase === 'PLAYER_SERVE_CHOOSE',
-            previewServeZones:
-              curPhase === 'DIRECTION_CONFIRM' &&
-              directionPromptKindRef.current === 'serve_return',
+            highlightServeZones: curPhase === 'PLAYER_SERVE_CHOOSE',
+            previewServeZones: curPhase === 'PLAYER_SERVE_CHOOSE',
             activeServeTarget: hoverServeRef.current,
             highlightDirection: hoverDirRef.current,
             previewDirections:
-              curPhase === 'DIRECTION_CONFIRM' && directionPromptKindRef.current !== 'serve_return'
-                ? previewDirectionsRef.current
-                : undefined,
+              curPhase === 'PLAYER_DICTATE' ? previewDirectionsRef.current : undefined,
             highlightMode:
-              curPhase === 'DIRECTION_CONFIRM'
-                ? directionPromptKindRef.current === 'dictate'
-                  ? 'dictate'
-                  : directionPromptKindRef.current === 'anticipate'
-                    ? 'anticipate'
-                    : null
-                : curPhase === 'PLAYER_DICTATE'
-                  ? 'dictate'
-                  : curPhase === 'PLAYER_ANTICIPATE'
-                    ? 'anticipate'
-                    : curPhase === 'PLAYER_SERVE_CHOOSE'
-                      ? 'serve_player'
-                      : null,
+              curPhase === 'PLAYER_DICTATE'
+                ? 'dictate'
+                : curPhase === 'PLAYER_SERVE_CHOOSE'
+                  ? 'serve_player'
+                  : null,
           });
         }
       }
@@ -3857,10 +3068,8 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
   }, [
     concludePoint,
     executeAutoPlayerShot,
-    handleAnticipateGuess,
-    handleConfirmDirection,
     handleDictateShot,
-    handleServeReaction,
+    handlePlayerServe,
     openDictationChoice,
     opponent,
     prepareAISecondServe,
@@ -3874,8 +3083,8 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
   };
 
   const courtSide = getCourtSideForScore(score);
-  const formattedPts = formatPointScore(score.playerPoints, score.aiPoints);
-  const spatialServeZones = getSpatialServeZones(courtSide, phase === 'PLAYER_SERVE_CHOOSE');
+  const formattedPts = formatPointScore(score.playerPoints, score.aiPoints, Boolean(score.isTiebreak));
+  const spatialServeZones = getSpatialServeZones(courtSide, true);
   const dictateStrikeX = dictationStance?.ballStrikeX ?? 0;
   const dictateDirections = sortDirectionsSpatially(
     dictationStance?.availableDirections ?? ['crosscourt', 'middle', 'down_the_line'],
@@ -3883,37 +3092,13 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
     false,
     'Right-handed'
   );
-  const anticipateDirections = sortDirectionsSpatially(
-    ANTICIPATE_DIRECTIONS,
-    aiStrikeX,
-    true,
-    opponent.handedness
-  );
   const countdownRatio =
     countdownTotalMs > 0 ? Math.max(0, Math.min(1, countdownMs / countdownTotalMs)) : 0;
 
-  const avgReactionMs =
-    telemetry.reactionTimesMs.length > 0
-      ? Math.round(
-          telemetry.reactionTimesMs.reduce((a, b) => a + b, 0) / telemetry.reactionTimesMs.length
-        )
-      : null;
-
-  const returnAccuracy =
-    telemetry.serveReturnsTotal > 0
-      ? Math.round((telemetry.serveReturnsCorrect / telemetry.serveReturnsTotal) * 100)
-      : 0;
-
-  const isCountdownPhase =
-    phase === 'DIRECTION_CONFIRM' ||
-    phase === 'READY_COUNTDOWN' ||
-    phase === 'AI_SERVE_REACT' ||
-    phase === 'PLAYER_DICTATE' ||
-    phase === 'PLAYER_ANTICIPATE';
+  const isCountdownPhase = phase === 'PLAYER_DICTATE' || phase === 'PLAYER_SERVE_CHOOSE';
 
   const isAutoPlayingPhase =
-    phase === 'BALL_IN_FLIGHT' ||
-    ((phase === 'POINT_READY' || phase === 'AI_SERVE_TOSS') && !nextAIServeIsUserChoiceRef.current);
+    phase === 'BALL_IN_FLIGHT' || phase === 'POINT_READY' || phase === 'AI_SERVE_TOSS';
 
   const thumbPadAlignClass =
     thumbAlign === 'left'
@@ -4004,9 +3189,14 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
           </div>
 
           {/* Clean Tabular Tennis Scoreboard */}
-          <div className="flex items-center gap-2 sm:gap-5 font-mono text-[11px] sm:text-sm tabular-nums min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-4 font-mono text-[11px] sm:text-sm tabular-nums min-w-0">
             <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-              <span className="text-white/70 whitespace-nowrap truncate max-w-[78px] sm:max-w-none">
+              <button
+                type="button"
+                onClick={() => setShowOpponentPicker(true)}
+                title="Change opponent"
+                className="text-white/75 hover:text-[#DCF218] transition-colors whitespace-nowrap truncate max-w-[74px] sm:max-w-none cursor-pointer"
+              >
                 {score.server === 'ai' && (
                   <span className="sm:hidden text-[#DCF218] mr-1" aria-label="Serving">
                     •
@@ -4014,7 +3204,7 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
                 )}
                 {opponent.name}
                 {score.server === 'ai' && <span className="hidden sm:inline"> · Serve</span>}
-              </span>
+              </button>
               <span className="font-semibold text-white">{score.aiGames}</span>
               <span className="text-[#DCF218] font-semibold w-5 sm:w-6 text-right">
                 {formattedPts.ai}
@@ -4022,7 +3212,7 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
             </div>
 
             <span className="text-white/25" aria-hidden="true">
-              —
+              {score.isTiebreak ? 'TB' : '—'}
             </span>
 
             <div className="flex items-center gap-1.5 sm:gap-2">
@@ -4042,25 +3232,48 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
             </div>
           </div>
 
-          <div className="flex items-center gap-1 sm:gap-3 shrink-0">
+          <div className="flex items-center gap-0.5 sm:gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowOpponentPicker(true)}
+              aria-label="Select opponent"
+              title="Select opponent"
+              className="inline-flex items-center justify-center gap-1 min-h-[36px] min-w-[34px] sm:min-h-0 sm:min-w-0 px-1 sm:px-0 text-xs font-medium text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded"
+            >
+              <Users className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+              <span className="hidden md:inline">Opponents</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleGuideMode}
+              aria-pressed={guideMode}
+              aria-label={guideMode ? 'Turn off interactive guide' : 'Turn on interactive guide'}
+              title={guideMode ? 'Guide On — pauses at key moments' : 'Learn the App Guide'}
+              className={`inline-flex items-center justify-center gap-1 min-h-[36px] min-w-[34px] sm:min-h-0 sm:min-w-0 px-1 sm:px-0 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded ${
+                guideMode ? 'text-[#DCF218]' : 'text-white/65 hover:text-white'
+              }`}
+            >
+              <BookOpen className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+              <span className="hidden md:inline">{guideMode ? 'Guide On' : 'Guide'}</span>
+            </button>
             <button
               type="button"
               onClick={cycleCameraMode}
               aria-label={
                 cameraMode === 'first_person'
-                  ? 'Camera angle: First Person. Switch to Fixed Camera'
+                  ? 'Camera angle: First Person. Switch to Follow Camera'
                   : cameraMode === 'follow'
-                    ? 'Camera angle: Follow Camera. Switch to First Person'
-                    : 'Camera angle: Fixed Camera. Switch to Follow Camera'
+                    ? 'Camera angle: Follow Camera. Switch to Fixed Camera'
+                    : 'Camera angle: Fixed Camera. Switch to First Person'
               }
               title={
                 cameraMode === 'first_person'
-                  ? 'Camera: 1st Person (click for Fixed)'
+                  ? 'Camera: 1st Person (click for Follow)'
                   : cameraMode === 'follow'
-                    ? 'Camera: Follow (click for 1st Person)'
-                    : 'Camera: Fixed (click for Follow)'
+                    ? 'Camera: Follow (click for Fixed)'
+                    : 'Camera: Fixed (click for 1st Person)'
               }
-              className={`inline-flex items-center justify-center gap-1 min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 px-1.5 sm:px-0 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded ${
+              className={`inline-flex items-center justify-center gap-1 min-h-[36px] min-w-[34px] sm:min-h-0 sm:min-w-0 px-1 sm:px-0 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded ${
                 cameraMode === 'first_person' || cameraMode === 'follow'
                   ? 'text-[#DCF218]'
                   : 'text-white/55 hover:text-white'
@@ -4086,18 +3299,18 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
               type="button"
               onClick={toggleMute}
               aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-              className="inline-flex items-center justify-center min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 text-white/70 hover:text-white transition-colors cursor-pointer rounded"
+              className="inline-flex items-center justify-center min-h-[36px] min-w-[32px] sm:min-h-0 sm:min-w-0 text-white/70 hover:text-white transition-colors cursor-pointer rounded"
             >
               {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
             </button>
             <button
               type="button"
               onClick={handleRestartMatch}
-              aria-label="Restart match"
-              className="inline-flex items-center justify-center gap-1.5 min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 text-xs font-medium text-white/70 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded"
+              aria-label="Restart set"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[36px] min-w-[32px] sm:min-h-0 sm:min-w-0 text-xs font-medium text-white/70 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded"
             >
               <RotateCcw className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-              <span className="hidden sm:inline">Restart</span>
+              <span className="hidden lg:inline">Restart</span>
             </button>
           </div>
         </div>
@@ -4140,22 +3353,30 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
             <canvas ref={canvasRef} className="w-full h-full block" />
 
           {/* Minimal Corner Court Orientation Label */}
-          <div className="pointer-events-none absolute top-2 left-2.5 sm:top-2.5 sm:left-3.5 text-[10px] font-mono text-white/55">
+          <div className="pointer-events-none absolute top-2 left-2.5 sm:top-2.5 sm:left-3.5 text-[10px] font-mono text-white/60">
             {courtSide === 'deuce' ? 'Deuce' : 'Ad'}
             <span className="hidden sm:inline"> Court</span> ·{' '}
             <span className={serveAttempt === 2 ? 'text-amber-300 font-semibold' : ''}>
               {serveAttempt === 1 ? '1st Serve' : '2nd Serve'}
             </span>
-            <span className="hidden sm:inline"> · First to {score.gamesToWin} Games</span>
+            {' · '}
+            {score.isTiebreak ? (
+              <span className="text-[#DCF218] font-semibold">Tiebreak</span>
+            ) : (
+              <span>
+                <span className="sm:hidden">Set to 6</span>
+                <span className="hidden sm:inline">1 Set · Tiebreak at 6–6</span>
+              </span>
+            )}
           </div>
 
-          {phase === 'DIRECTION_CONFIRM' && (
+          {isCountdownPhase && (
             <div className="hidden sm:block pointer-events-none absolute top-2.5 right-3.5 text-[10px] font-mono text-[#DCF218]">
-              Possible Ball Paths Shown · Hover below to isolate
+              Direction Lines &amp; Stats Active · Hover below to isolate
             </div>
           )}
 
-          {/* Initial Match Start Overlay (only at the start of the match) */}
+          {/* Initial Match Start Overlay (only at the start of the set) */}
           {phase === 'POINT_CONFIRM' && (
             <div
               role="dialog"
@@ -4166,42 +3387,88 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
               <div className="max-w-sm w-full bg-[#151E1B] border border-white/15 rounded-lg p-4 sm:p-5 shadow-xl">
                 <div className="flex items-center justify-between gap-3 text-[11px] font-mono text-white/60 tabular-nums">
                   <span>vs {opponent.name}</span>
-                  <span>First to {score.gamesToWin} Games</span>
+                  <span>1 Set · Tiebreak at 6–6</span>
                 </div>
 
                 <h2
                   id="match-start-title"
                   className="mt-1 sm:mt-1.5 text-base sm:text-lg font-semibold tracking-tight text-white"
                 >
-                  Ready to Play
+                  {opponent.archetype}
                 </h2>
 
-                <p className="mt-1.5 text-xs text-white/75 leading-relaxed">
-                  Pre-set rallies play automatically between your key moments, where you guess
-                  incoming directions from stats or dictate speed and direction.
+                <div className="mt-1.5 text-[11px] font-mono text-white/65 tabular-nums">
+                  {opponent.handedness} · {opponent.avgFirstServeMph} mph 1st serve · T{' '}
+                  {opponent.serveTendency.down_the_t}% · Mid {opponent.serveTendency.middle}% · Wide{' '}
+                  {opponent.serveTendency.out_wide}%
+                </div>
+
+                <p className="mt-2 text-xs text-white/75 leading-relaxed">
+                  The computer handles reactions and rallying automatically between your key
+                  moments, where you dictate serves, returns, groundstrokes, and volleys.
                 </p>
 
-                <button
-                  type="button"
-                  onClick={() => beginActivePoint(false)}
-                  className="mt-3.5 sm:mt-4 w-full min-h-[44px] px-4 py-2 text-sm font-semibold bg-[#DCF218] text-[#111715] hover:bg-[#cde312] rounded-md transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  Start Match
-                </button>
+                {guideMode && (
+                  <p className="mt-2 text-[11px] font-medium text-[#DCF218]">
+                    Interactive Guide is On — play will pause at key moments to explain controls.
+                  </p>
+                )}
+
+                <div className="mt-3.5 sm:mt-4 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => beginActivePoint(false)}
+                    className="flex-1 min-h-[44px] px-4 py-2 text-sm font-semibold bg-[#DCF218] text-[#111715] hover:bg-[#cde312] rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Start Set
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowOpponentPicker(true)}
+                    className="min-h-[44px] px-3 py-2 text-xs sm:text-sm font-medium text-white/90 border border-white/20 hover:bg-white/10 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Opponent
+                  </button>
+                </div>
               </div>
             </div>
           )}
 
-          {/* 3-Second Get-Ready Countdown Overlay */}
-          {phase === 'READY_COUNTDOWN' && (
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-              <div className="bg-[#111715]/82 backdrop-blur-[2px] border border-white/15 rounded-lg px-6 py-3.5 sm:px-7 sm:py-4 text-center shadow-xl">
-                <div className="text-[10px] font-mono uppercase tracking-[0.14em] text-white/60">
-                  {readyCountdownKind === 'dictate' ? 'Get Ready to Dictate' : 'Get Ready to React'}
+          {/* Interactive In-Game Guide Pause Overlay */}
+          {activeGuideTip !== null && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="guide-tip-title"
+              className="absolute inset-0 z-20 bg-[#0D1311]/45 flex items-start sm:items-center justify-center p-2.5 sm:p-4 overflow-y-auto"
+            >
+              <div className="max-w-md w-full bg-[#151E1B]/95 border border-[#DCF218]/45 rounded-lg p-3.5 sm:p-4 shadow-2xl my-auto">
+                <div className="flex items-center justify-between gap-2 text-[10px] sm:text-[11px] font-mono uppercase tracking-[0.08em] text-[#DCF218]">
+                  <span>{GUIDE_TIPS[activeGuideTip].stepLabel}</span>
+                  <button
+                    type="button"
+                    onClick={handleDisableGuideFromModal}
+                    className="text-white/55 hover:text-white normal-case tracking-normal font-sans text-[11px] cursor-pointer"
+                  >
+                    Turn Off Guide
+                  </button>
                 </div>
-                <div className="mt-1 text-4xl sm:text-5xl font-mono font-bold text-[#DCF218] tabular-nums leading-none">
-                  {Math.max(1, Math.ceil(countdownMs / 1000))}
-                </div>
+                <h2
+                  id="guide-tip-title"
+                  className="mt-1 text-sm sm:text-base font-semibold tracking-tight text-white"
+                >
+                  {GUIDE_TIPS[activeGuideTip].title}
+                </h2>
+                <p className="mt-1.5 text-xs sm:text-[13px] text-white/80 leading-relaxed">
+                  {GUIDE_TIPS[activeGuideTip].body}
+                </p>
+                <button
+                  type="button"
+                  onClick={handleAdvanceGuideTip}
+                  className="mt-3 w-full min-h-[42px] px-4 py-2 text-xs sm:text-sm font-semibold bg-[#DCF218] text-[#111715] hover:bg-[#cde312] rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  {GUIDE_TIPS[activeGuideTip].ctaLabel}
+                </button>
               </div>
             </div>
           )}
@@ -4211,30 +3478,35 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
             <div className="absolute inset-0 bg-[#0D1311]/85 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4">
               <div className="max-w-sm w-full bg-[#151D1A] border border-white/15 rounded-lg p-4 sm:p-5">
                 <div className="text-xs font-mono text-white/55">
-                  Match Complete · vs {opponent.name}
+                  Set Complete · vs {opponent.name}
                 </div>
                 <h2 className="mt-1 text-lg sm:text-xl font-semibold tracking-tight text-white">
                   {matchWinner === 'player'
-                    ? 'You won the match'
-                    : `${opponent.name} won the match`}
+                    ? 'You won the set'
+                    : `${opponent.name} won the set`}
                 </h2>
                 <div className="mt-3 pt-3 border-t border-white/10 grid grid-cols-3 gap-2 sm:gap-3 font-mono tabular-nums">
                   <div>
-                    <div className="text-[10px] sm:text-[11px] text-white/55">Games</div>
+                    <div className="text-[10px] sm:text-[11px] text-white/55">Set Score</div>
                     <div className="mt-0.5 text-sm sm:text-base font-semibold text-white">
-                      {score.playerGames} – {score.aiGames}
+                      {score.playerGames}–{score.aiGames}
+                      {score.tiebreakScore && (
+                        <span className="text-[11px] text-[#DCF218] ml-1">
+                          ({score.tiebreakScore.player}–{score.tiebreakScore.ai})
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] sm:text-[11px] text-white/55">Return Read</div>
+                    <div className="text-[10px] sm:text-[11px] text-white/55">Key Shots</div>
                     <div className="mt-0.5 text-sm sm:text-base font-semibold text-[#DCF218]">
-                      {returnAccuracy}%
+                      {telemetry.userMomentsPlayed}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] sm:text-[11px] text-white/55">Avg React</div>
+                    <div className="text-[10px] sm:text-[11px] text-white/55">Rally Shots</div>
                     <div className="mt-0.5 text-sm sm:text-base font-semibold text-white">
-                      {avgReactionMs ? `${avgReactionMs}ms` : '—'}
+                      {telemetry.rallyShots}
                     </div>
                   </div>
                 </div>
@@ -4249,10 +3521,10 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
                   </button>
                   <button
                     type="button"
-                    onClick={onBack}
+                    onClick={() => setShowOpponentPicker(true)}
                     className="min-h-[44px] px-3 sm:px-4 py-2 text-xs sm:text-sm font-medium text-white/85 border border-white/20 hover:bg-white/10 rounded-md transition-colors whitespace-nowrap cursor-pointer"
                   >
-                    {backLabel}
+                    Opponent
                   </button>
                 </div>
               </div>
@@ -4299,61 +3571,16 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
             </div>
           </div>
 
-          {/* Desktop Readiness Confirmation Row */}
-          <div
-            className={`hidden sm:flex items-center justify-between gap-3 pb-2 border-b transition-colors ${
-              phase === 'DIRECTION_CONFIRM' ? 'border-white/15' : 'border-white/[0.06]'
-            }`}
-          >
-            <p
-              className={`text-[11px] leading-snug truncate transition-colors ${
-                phase === 'DIRECTION_CONFIRM' ? 'text-white/90' : 'text-white/35'
-              }`}
-            >
-              {phase === 'DIRECTION_CONFIRM' && directionPrompt
-                ? directionPrompt.question
-                : isAutoPlayingPhase
-                  ? 'Pre-set rally playing automatically — your next tactical decision will pause here.'
-                  : phase === 'PLAYER_SERVE_CHOOSE'
-                    ? 'Your serve moment — choose Fast or Slow speed and pick Left, Middle, or Right.'
-                    : directionPrompt?.question ??
-                      'When a key tactical moment arrives, review the highlighted court paths here.'}
-            </p>
-            <button
-              type="button"
-              disabled={phase !== 'DIRECTION_CONFIRM'}
-              onClick={handleConfirmDirection}
-              className={`px-4 py-1.5 text-sm font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums ${
-                phase === 'DIRECTION_CONFIRM'
-                  ? 'bg-[#DCF218] text-[#111715] hover:bg-[#cde312] cursor-pointer'
-                  : 'bg-white/[0.06] text-white/30 border border-white/10 cursor-not-allowed'
-              }`}
-            >
-              {directionPrompt?.ctaLabel ?? 'Understood — Ready'}
-              {phase === 'DIRECTION_CONFIRM' &&
-                ` (${Math.max(1, Math.ceil(countdownMs / 1000))}s)`}
-            </button>
-          </div>
-
           {/* Countdown Header Bar */}
           <div className="space-y-1 sm:space-y-1.5">
             <div className="flex items-center justify-between gap-2 sm:gap-4">
               <div className="flex items-center gap-2 sm:gap-3 text-[11px] sm:text-xs min-w-0">
                 <span className="font-semibold text-white truncate">
-                  {phase === 'POINT_CONFIRM' && 'Press Start Match Above'}
-                  {phase === 'DIRECTION_CONFIRM' &&
-                    (directionPrompt?.title ?? 'Review Directions — Confirm Readiness')}
-                  {phase === 'READY_COUNTDOWN' &&
-                    `Get Ready — Starting in ${Math.max(1, Math.ceil(countdownMs / 1000))}s`}
-                  {phase === 'AI_SERVE_REACT' &&
-                    `React to Serve (${serveAttempt === 1 ? '1st' : '2nd'})`}
+                  {phase === 'POINT_CONFIRM' && 'Press Start Set Above'}
                   {(phase === 'POINT_READY' || phase === 'AI_SERVE_TOSS') &&
-                    (nextAIServeIsUserChoiceRef.current
-                      ? `Incoming ${opponent.name} ${serveAttempt === 1 ? '1st' : '2nd'} Serve`
-                      : `Pre-set Auto-Play · ${opponent.name} ${serveAttempt === 1 ? '1st' : '2nd'} Serve`)}
+                    `Auto-Play · ${opponent.name} ${serveAttempt === 1 ? '1st' : '2nd'} Serve`}
                   {phase === 'PLAYER_DICTATE' &&
                     `Dictate ${dictateShotKind === 'return' ? 'Return' : dictateShotKind === 'volley' ? 'Volley' : 'Shot'}`}
-                  {phase === 'PLAYER_ANTICIPATE' && `Guess ${opponent.name}'s Shot`}
                   {phase === 'PLAYER_SERVE_CHOOSE' && (
                     <>
                       Dictate Serve ·{' '}
@@ -4362,14 +3589,14 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
                       </span>
                     </>
                   )}
-                  {phase === 'BALL_IN_FLIGHT' && 'Pre-set Rally in Progress'}
+                  {phase === 'BALL_IN_FLIGHT' && 'Rally in Progress'}
                   {phase === 'POINT_OVER' && (pointBanner?.title ?? 'Point Complete')}
-                  {phase === 'MATCH_OVER' && 'Match Finished'}
+                  {phase === 'MATCH_OVER' && 'Set Finished'}
                 </span>
 
                 {(phase === 'PLAYER_SERVE_CHOOSE' || phase === 'PLAYER_DICTATE') && (
                   <span className="text-white/55 hidden md:inline truncate">
-                    Middle lowers error but gives {opponent.name} a chance to react
+                    Middle lowers error but gives {opponent.name} a chance to react · Random shot if timer runs out
                   </span>
                 )}
               </div>
@@ -4377,34 +3604,10 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
               {isCountdownPhase ? (
                 <div
                   className={`font-mono text-xs sm:text-sm font-semibold tabular-nums whitespace-nowrap flex items-center gap-1.5 sm:gap-2 shrink-0 ${
-                    phase === 'DIRECTION_CONFIRM' ||
-                    phase === 'AI_SERVE_REACT' ||
-                    phase === 'READY_COUNTDOWN'
-                      ? 'text-[#DCF218]'
-                      : phase === 'PLAYER_ANTICIPATE'
-                        ? 'text-amber-300'
-                        : 'text-emerald-300'
+                    phase === 'PLAYER_SERVE_CHOOSE' ? 'text-[#DCF218]' : 'text-emerald-300'
                   }`}
                 >
-                  {incomingSpeedMph &&
-                    phase !== 'PLAYER_DICTATE' &&
-                    phase !== 'READY_COUNTDOWN' &&
-                    phase !== 'DIRECTION_CONFIRM' && (
-                      <span className="text-[10px] sm:text-xs font-normal text-white/65">
-                        {incomingSpeedMph} mph
-                        {incomingPostBounce ? (
-                          <span className="hidden sm:inline">
-                            {` → ${incomingPostBounce.speedMph} mph`}
-                          </span>
-                        ) : null}{' '}
-                        ·
-                      </span>
-                    )}
-                  <span>
-                    {phase === 'DIRECTION_CONFIRM'
-                      ? `${Math.max(1, Math.ceil(countdownMs / 1000))}s`
-                      : `${(countdownMs / 1000).toFixed(2)}s`}
-                  </span>
+                  <span>{(countdownMs / 1000).toFixed(1)}s</span>
                 </div>
               ) : (
                 <div className="hidden sm:block font-mono text-[11px] text-white/45 whitespace-nowrap shrink-0">
@@ -4417,15 +3620,11 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
             <div className="h-[3px] w-full bg-white/10 overflow-hidden rounded-xs">
               <div
                 className={`h-full origin-left ${
-                  phase === 'DIRECTION_CONFIRM' ||
-                  phase === 'AI_SERVE_REACT' ||
-                  phase === 'READY_COUNTDOWN'
+                  phase === 'PLAYER_SERVE_CHOOSE'
                     ? 'bg-[#DCF218]'
-                    : phase === 'PLAYER_ANTICIPATE'
-                      ? 'bg-amber-300'
-                      : phase === 'PLAYER_DICTATE'
-                        ? 'bg-emerald-400'
-                        : 'bg-white/25'
+                    : phase === 'PLAYER_DICTATE'
+                      ? 'bg-emerald-400'
+                      : 'bg-white/25'
                 }`}
                 style={{
                   transform: `scaleX(${isCountdownPhase ? countdownRatio : 0})`,
@@ -4436,283 +3635,11 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
 
           {/* Interactive Action Row by Phase — Aligned to One-Hand Thumb Pad on Mobile */}
 
-          {/* Serve Return Active Reaction / Countdown (only when user is handling the return) */}
-          {(((phase === 'READY_COUNTDOWN' && readyCountdownKind === 'serve_return') ||
-            ((phase === 'POINT_READY' || phase === 'AI_SERVE_TOSS') &&
-              nextAIServeIsUserChoiceRef.current) ||
-            phase === 'AI_SERVE_REACT') && (
-            <div className={thumbPadAlignClass}>
-              <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
-                {spatialServeZones.map((zone, idx) => {
-                  const enabled = phase === 'AI_SERVE_REACT';
-                  const info = getServeVisualDirection(zone, courtSide, false);
-                  return (
-                    <button
-                      key={zone}
-                      type="button"
-                      disabled={!enabled}
-                      onMouseEnter={() => enabled && setHoverServeZone(zone)}
-                      onMouseLeave={() => setHoverServeZone(null)}
-                      {...makeInstantPress(() => handleServeReaction(zone), enabled)}
-                      className={`min-h-[64px] sm:min-h-0 sm:h-11 px-1.5 sm:px-3 py-1.5 sm:py-0 rounded-lg sm:rounded-md border text-center sm:text-left flex flex-col sm:flex-row items-center justify-center sm:justify-between gap-0.5 sm:gap-2 transition-[colors,transform] duration-75 touch-manipulation whitespace-nowrap ${
-                        enabled
-                          ? 'bg-[#1F2C27] border-[#DCF218]/75 text-white hover:bg-[#DCF218] hover:text-[#111715] active:bg-[#DCF218] active:text-[#111715] active:scale-[0.95] cursor-pointer'
-                          : 'bg-white/[0.03] border-white/10 text-white/35 cursor-not-allowed'
-                      }`}
-                    >
-                      <span className="sm:hidden text-lg leading-none" aria-hidden="true">
-                        {info.arrow}
-                      </span>
-                      <div className="text-center sm:text-left min-w-0">
-                        <div className="text-[11px] sm:text-sm font-semibold truncate">
-                          <span className="hidden sm:inline">{info.arrow} </span>
-                          {info.label === 'Middle' ? (
-                            <>
-                              <span className="sm:hidden">Mid</span>
-                              <span className="hidden sm:inline">Middle</span>
-                            </>
-                          ) : (
-                            info.label
-                          )}
-                        </div>
-                        <div className="font-mono text-[10px] opacity-80 tabular-nums truncate">
-                          {opponent.serveTendency[zone]}%
-                          <span className="hidden sm:inline">
-                            {' '}
-                            · {zone === 'middle' ? 'Can react both sides' : info.sublabel}
-                          </span>
-                        </div>
-                      </div>
-                      <span className="hidden sm:inline font-mono text-[11px] opacity-60">
-                        [{idx + 1}]
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-
-          {/* Preview Row during DIRECTION_CONFIRM (Mobile puts Understood cleanly above pinned thumb keys) */}
-          {phase === 'DIRECTION_CONFIRM' && directionPrompt && (
-            <div className={`${thumbPadAlignClass} space-y-2 sm:space-y-0`}>
-              {/* Mobile Understood CTA inside the same one-hand thumb pad */}
-              <button
-                type="button"
-                {...makeInstantPress(handleConfirmDirection, true)}
-                className="sm:hidden w-full min-h-[46px] px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#DCF218] text-[#111715] active:scale-[0.97] transition-transform touch-manipulation whitespace-nowrap tabular-nums cursor-pointer"
-              >
-                {directionPrompt.ctaLabel} ({Math.max(1, Math.ceil(countdownMs / 1000))}s)
-              </button>
-
-              {directionPrompt.kind === 'serve_return' ? (
-                <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
-                  {spatialServeZones.map((zone, idx) => {
-                    const info = getServeVisualDirection(zone, courtSide, false);
-                    const isHovered = hoverServeZone === zone;
-                    return (
-                      <div
-                        key={zone}
-                        onMouseEnter={() => setHoverServeZone(zone)}
-                        onMouseLeave={() => setHoverServeZone(null)}
-                        onPointerDown={() => setHoverServeZone(zone)}
-                        className={`min-h-[64px] sm:min-h-0 sm:h-11 px-1.5 sm:px-3 py-1.5 sm:py-0 rounded-lg sm:rounded-md border flex flex-col sm:flex-row items-center justify-center sm:justify-between gap-0.5 sm:gap-2 transition-colors touch-manipulation cursor-default ${
-                          isHovered
-                            ? 'bg-[#22322C] border-[#DCF218] text-white'
-                            : 'bg-white/[0.04] border-[#DCF218]/35 text-white/90'
-                        }`}
-                      >
-                        <span className="sm:hidden text-lg leading-none" aria-hidden="true">
-                          {info.arrow}
-                        </span>
-                        <div className="text-center sm:text-left min-w-0">
-                          <div className="text-[11px] sm:text-sm font-semibold truncate">
-                            <span className="hidden sm:inline">{info.arrow} </span>
-                            {info.label === 'Middle' ? (
-                              <>
-                                <span className="sm:hidden">Mid</span>
-                                <span className="hidden sm:inline">Middle</span>
-                              </>
-                            ) : (
-                              info.label
-                            )}
-                          </div>
-                          <div className="font-mono text-[10px] opacity-80 tabular-nums truncate">
-                            {opponent.serveTendency[zone]}%
-                            <span className="hidden sm:inline">
-                              {' '}
-                              · {zone === 'middle' ? 'Safer middle' : info.sublabel}
-                            </span>
-                          </div>
-                        </div>
-                        <span className="hidden sm:inline font-mono text-[11px] opacity-55">
-                          [{idx + 1}]
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="flex flex-col md:flex-row items-stretch md:items-center gap-1.5 sm:gap-2">
-                  {directionPrompt.kind === 'dictate' && renderSpeedToggle(true)}
-
-                  <div className="grid grid-cols-3 gap-1.5 sm:gap-2 flex-1">
-                    {(directionPrompt.kind === 'dictate'
-                      ? dictateDirections
-                      : anticipateDirections
-                    ).map((dir, idx) => {
-                      const isDictate = directionPrompt.kind === 'dictate';
-                      const info = isDictate
-                        ? getShotVisualDirection(dir, dictateStrikeX, false, 'Right-handed')
-                        : getShotVisualDirection(dir, aiStrikeX, true, opponent.handedness);
-                      const err = isDictate
-                        ? getShotErrorChance(
-                            dictateShotKind,
-                            tactic,
-                            dir,
-                            dictateShotKind === 'return' ? returnPosition : undefined
-                          )
-                        : null;
-                      const isHovered = hoverDirection === dir;
-                      return (
-                        <div
-                          key={dir}
-                          onMouseEnter={() => setHoverDirection(dir)}
-                          onMouseLeave={() => setHoverDirection(null)}
-                          onPointerDown={() => setHoverDirection(dir)}
-                          className={`min-h-[64px] sm:min-h-0 sm:h-11 px-1.5 sm:px-3 py-1.5 sm:py-0 rounded-lg sm:rounded-md border flex flex-col sm:flex-row items-center justify-center sm:justify-between gap-0.5 sm:gap-2 transition-colors touch-manipulation cursor-default ${
-                            isHovered
-                              ? isDictate
-                                ? 'bg-[#22322C] border-[#DCF218] text-white'
-                                : 'bg-[#2E2A1E] border-amber-300 text-white'
-                              : isDictate
-                                ? 'bg-white/[0.04] border-emerald-400/35 text-white/90'
-                                : 'bg-white/[0.04] border-amber-300/35 text-white/90'
-                          }`}
-                        >
-                          <span className="sm:hidden text-lg leading-none" aria-hidden="true">
-                            {info.arrow}
-                          </span>
-                          <div className="text-center sm:text-left min-w-0">
-                            <div className="text-[11px] sm:text-sm font-semibold truncate">
-                              <span className="hidden sm:inline">{info.arrow} </span>
-                              {info.label === 'Middle' ? (
-                                <>
-                                  <span className="sm:hidden">Mid</span>
-                                  <span className="hidden sm:inline">Middle</span>
-                                </>
-                              ) : (
-                                info.label
-                              )}
-                            </div>
-                            <div className="font-mono text-[10px] opacity-80 tabular-nums truncate">
-                              {isDictate && err ? (
-                                <>
-                                  {err.errorPct}% err
-                                  <span className="hidden sm:inline">
-                                    {' '}
-                                    · {err.isMiddle ? 'Opponent can react' : 'Corner'}
-                                  </span>
-                                </>
-                              ) : (
-                                <>
-                                  {getCombinedPathLikelihood(opponent.directionLikelihood, dir)}%
-                                  <span className="hidden sm:inline"> · {info.sublabel}</span>
-                                </>
-                              )}
-                            </div>
-                          </div>
-                          <span className="hidden sm:inline font-mono text-[11px] opacity-55">
-                            [{idx + 1}]
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Locked Row during 3s Ready Countdown for Dictate / Anticipate */}
-          {phase === 'READY_COUNTDOWN' &&
-            (readyCountdownKind === 'dictate' || readyCountdownKind === 'anticipate') && (
-              <div className={thumbPadAlignClass}>
-                <div className="flex flex-col md:flex-row items-stretch md:items-center gap-1.5 sm:gap-2">
-                  {readyCountdownKind === 'dictate' && renderSpeedToggle(false)}
-
-                  <div className="grid grid-cols-3 gap-1.5 sm:gap-2 flex-1">
-                    {(readyCountdownKind === 'dictate'
-                      ? dictateDirections
-                      : anticipateDirections
-                    ).map((dir, idx) => {
-                      const isDictate = readyCountdownKind === 'dictate';
-                      const info = isDictate
-                        ? getShotVisualDirection(dir, dictateStrikeX, false, 'Right-handed')
-                        : getShotVisualDirection(dir, aiStrikeX, true, opponent.handedness);
-                      const err = isDictate
-                        ? getShotErrorChance(
-                            dictateShotKind,
-                            tactic,
-                            dir,
-                            dictateShotKind === 'return' ? returnPosition : undefined
-                          )
-                        : null;
-                      return (
-                        <button
-                          key={dir}
-                          type="button"
-                          disabled
-                          className="min-h-[64px] sm:min-h-0 sm:h-11 px-1.5 sm:px-3 py-1.5 sm:py-0 rounded-lg sm:rounded-md border border-white/10 bg-white/[0.03] text-white/35 flex flex-col sm:flex-row items-center justify-center sm:justify-between gap-0.5 sm:gap-2 whitespace-nowrap cursor-not-allowed"
-                        >
-                          <span className="sm:hidden text-lg leading-none" aria-hidden="true">
-                            {info.arrow}
-                          </span>
-                          <div className="text-center sm:text-left min-w-0">
-                            <div className="text-[11px] sm:text-sm font-semibold truncate">
-                              <span className="hidden sm:inline">{info.arrow} </span>
-                              {info.label === 'Middle' ? (
-                                <>
-                                  <span className="sm:hidden">Mid</span>
-                                  <span className="hidden sm:inline">Middle</span>
-                                </>
-                              ) : (
-                                info.label
-                              )}
-                            </div>
-                            <div className="font-mono text-[10px] opacity-65 tabular-nums truncate">
-                              {isDictate && err ? (
-                                <>
-                                  {err.errorPct}% err
-                                  <span className="hidden sm:inline">
-                                    {' '}
-                                    · {err.isMiddle ? 'Opponent can react' : 'Corner'}
-                                  </span>
-                                </>
-                              ) : (
-                                <>
-                                  <span className="hidden sm:inline">Opp </span>
-                                  {getCombinedPathLikelihood(opponent.directionLikelihood, dir)}%
-                                </>
-                              )}
-                            </div>
-                          </div>
-                          <span className="hidden sm:inline font-mono text-[11px] opacity-50">
-                            [{idx + 1}]
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            )}
-
           {/* User Serve Dictation Row */}
           {phase === 'PLAYER_SERVE_CHOOSE' && (
             <div className={thumbPadAlignClass}>
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 sm:gap-2">
-                {renderSpeedToggle(true)}
+                {renderSpeedToggle(activeGuideTip === null)}
 
                 <div className="grid grid-cols-3 gap-1.5 sm:gap-2 flex-1">
                   {spatialServeZones.map((zone, idx) => {
@@ -4722,10 +3649,11 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
                       <button
                         key={zone}
                         type="button"
+                        disabled={activeGuideTip !== null}
                         onMouseEnter={() => setHoverServeZone(zone)}
                         onMouseLeave={() => setHoverServeZone(null)}
-                        {...makeInstantPress(() => handlePlayerServe(zone), true)}
-                        className="min-h-[64px] sm:min-h-0 sm:h-11 px-1.5 sm:px-3 py-1.5 sm:py-0 rounded-lg sm:rounded-md border border-white/25 bg-[#1F2C27] hover:bg-[#DCF218] hover:text-[#111715] active:bg-[#DCF218] active:text-[#111715] active:scale-[0.95] hover:border-[#DCF218] text-white flex flex-col sm:flex-row items-center justify-center sm:justify-between gap-0.5 sm:gap-2 transition-[colors,transform] duration-75 touch-manipulation whitespace-nowrap cursor-pointer"
+                        {...makeInstantPress(() => handlePlayerServe(zone), activeGuideTip === null)}
+                        className="min-h-[64px] sm:min-h-0 sm:h-11 px-1.5 sm:px-3 py-1.5 sm:py-0 rounded-lg sm:rounded-md border border-white/25 bg-[#1F2C27] hover:bg-[#DCF218] hover:text-[#111715] active:bg-[#DCF218] active:text-[#111715] active:scale-[0.95] hover:border-[#DCF218] disabled:opacity-50 text-white flex flex-col sm:flex-row items-center justify-center sm:justify-between gap-0.5 sm:gap-2 transition-[colors,transform] duration-75 touch-manipulation whitespace-nowrap cursor-pointer"
                       >
                         <span className="sm:hidden text-lg leading-none" aria-hidden="true">
                           {info.arrow}
@@ -4765,7 +3693,7 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
           {phase === 'PLAYER_DICTATE' && (
             <div className={thumbPadAlignClass}>
               <div className="flex flex-col md:flex-row items-stretch md:items-center gap-1.5 sm:gap-2">
-                {renderSpeedToggle(true)}
+                {renderSpeedToggle(activeGuideTip === null)}
 
                 <div className="grid grid-cols-3 gap-1.5 sm:gap-2 flex-1">
                   {dictateDirections.map((dir, idx) => {
@@ -4780,10 +3708,11 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
                       <button
                         key={dir}
                         type="button"
+                        disabled={activeGuideTip !== null}
                         onMouseEnter={() => setHoverDirection(dir)}
                         onMouseLeave={() => setHoverDirection(null)}
-                        {...makeInstantPress(() => handleDictateShot(dir), true)}
-                        className="min-h-[64px] sm:min-h-0 sm:h-11 px-1.5 sm:px-3 py-1.5 sm:py-0 rounded-lg sm:rounded-md border border-emerald-400/65 bg-[#1D2D27] hover:bg-[#DCF218] hover:text-[#111715] active:bg-[#DCF218] active:text-[#111715] active:scale-[0.95] hover:border-[#DCF218] text-white flex flex-col sm:flex-row items-center justify-center sm:justify-between gap-0.5 sm:gap-2 transition-[colors,transform] duration-75 touch-manipulation whitespace-nowrap cursor-pointer"
+                        {...makeInstantPress(() => handleDictateShot(dir), activeGuideTip === null)}
+                        className="min-h-[64px] sm:min-h-0 sm:h-11 px-1.5 sm:px-3 py-1.5 sm:py-0 rounded-lg sm:rounded-md border border-emerald-400/65 bg-[#1D2D27] hover:bg-[#DCF218] hover:text-[#111715] active:bg-[#DCF218] active:text-[#111715] active:scale-[0.95] hover:border-[#DCF218] disabled:opacity-50 text-white flex flex-col sm:flex-row items-center justify-center sm:justify-between gap-0.5 sm:gap-2 transition-[colors,transform] duration-75 touch-manipulation whitespace-nowrap cursor-pointer"
                       >
                         <span className="sm:hidden text-lg leading-none" aria-hidden="true">
                           {info.arrow}
@@ -4819,61 +3748,13 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
             </div>
           )}
 
-          {/* User Rally Reaction Active Row */}
-          {phase === 'PLAYER_ANTICIPATE' && (
-            <div className={thumbPadAlignClass}>
-              <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
-                {anticipateDirections.map((dir, idx) => {
-                  const info = getShotVisualDirection(dir, aiStrikeX, true, opponent.handedness);
-                  return (
-                    <button
-                      key={dir}
-                      type="button"
-                      onMouseEnter={() => setHoverDirection(dir)}
-                      onMouseLeave={() => setHoverDirection(null)}
-                      {...makeInstantPress(() => handleAnticipateGuess(dir), true)}
-                      className="min-h-[64px] sm:min-h-0 sm:h-11 px-1.5 sm:px-3 py-1.5 sm:py-0 rounded-lg sm:rounded-md border border-amber-300/75 bg-[#25241D] hover:bg-amber-300 hover:text-[#111715] active:bg-amber-300 active:text-[#111715] active:scale-[0.95] text-white flex flex-col sm:flex-row items-center justify-center sm:justify-between gap-0.5 sm:gap-2 transition-[colors,transform] duration-75 touch-manipulation whitespace-nowrap cursor-pointer"
-                    >
-                      <span className="sm:hidden text-lg leading-none" aria-hidden="true">
-                        {info.arrow}
-                      </span>
-                      <div className="text-center sm:text-left min-w-0">
-                        <div className="text-[11px] sm:text-sm font-semibold truncate">
-                          <span className="hidden sm:inline">{info.arrow} </span>
-                          {info.label === 'Middle' ? (
-                            <>
-                              <span className="sm:hidden">Mid</span>
-                              <span className="hidden sm:inline">Middle</span>
-                            </>
-                          ) : (
-                            info.label
-                          )}
-                        </div>
-                        <div className="font-mono text-[10px] opacity-80 tabular-nums truncate">
-                          {getCombinedPathLikelihood(opponent.directionLikelihood, dir)}%
-                          <span className="hidden sm:inline">
-                            {' '}
-                            · {dir === 'middle' ? 'Can react both sides' : info.sublabel}
-                          </span>
-                        </div>
-                      </div>
-                      <span className="hidden sm:inline font-mono text-[11px] opacity-60">
-                        [{idx + 1}]
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
           {/* Auto-Play / Match Start Calm Status Strip */}
           {(phase === 'POINT_CONFIRM' || isAutoPlayingPhase) && (
             <div className="min-h-[44px] sm:h-11 flex items-center justify-between px-2.5 sm:px-3.5 rounded-md border border-white/10 bg-white/[0.02] text-[11px] sm:text-xs text-white/60 min-w-0 gap-2">
               <span className="truncate">
                 {phase === 'POINT_CONFIRM'
-                  ? 'Tap Start Match above'
-                  : 'Pre-set rally playing'}
+                  ? 'Tap Start Set above or switch opponents'
+                  : 'Rally playing automatically'}
               </span>
               <span className="font-mono text-[10px] sm:text-xs tabular-nums truncate max-w-[58%] sm:max-w-[52%] text-white/75">
                 {lastShotReadout}
@@ -4912,20 +3793,114 @@ export function MatchView({ opponent, backLabel = 'Select Opponents', onBack }: 
 
           {phase === 'MATCH_OVER' && (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-white/60">
-              <span className="truncate">Match complete — start a new match</span>
+              <span className="truncate">Set complete — play again or switch opponent</span>
               <div className={`${thumbPadAlignClass} sm:w-auto`}>
                 <button
                   type="button"
                   onClick={handleRestartMatch}
                   className="w-full sm:w-auto min-h-[46px] sm:min-h-[40px] px-4 sm:px-2 bg-[#DCF218] sm:bg-transparent text-[#111715] sm:text-[#DCF218] sm:hover:underline font-semibold sm:font-medium rounded-lg sm:rounded-none whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
                 >
-                  New Match
+                  New Set
                 </button>
               </div>
             </div>
           )}
         </section>
       </main>
+
+      {/* In-Game Opponent Picker Modal */}
+      {showOpponentPicker && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="opponent-picker-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3 sm:p-4"
+          onClick={() => setShowOpponentPicker(false)}
+        >
+          <div
+            className="w-full max-w-lg max-h-[86dvh] flex flex-col rounded-lg bg-[#151E1B] border border-white/15 text-[#F4F6F4] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 px-4 py-3.5 border-b border-white/10">
+              <div>
+                <h2
+                  id="opponent-picker-title"
+                  className="text-base font-semibold tracking-tight text-white"
+                >
+                  Select Opponent
+                </h2>
+                <p className="mt-0.5 text-xs text-white/60">
+                  Switching opponents starts a fresh set against their scouting tendencies.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowOpponentPicker(false)}
+                aria-label="Close opponent selector"
+                className="p-2 -m-1 text-white/60 hover:text-white transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-white/10">
+              {opponents.map((opp) => {
+                const isSelected = opp.id === opponent.id;
+                const crossPct = opp.directionLikelihood.crosscourt + opp.directionLikelihood.inside_out;
+                const linePct = opp.directionLikelihood.down_the_line + opp.directionLikelihood.inside_in;
+                return (
+                  <button
+                    key={opp.id}
+                    type="button"
+                    onClick={() => {
+                      setShowOpponentPicker(false);
+                      if (opp.id !== opponent.id) {
+                        onSelectOpponent(opp);
+                      }
+                    }}
+                    className={`w-full text-left px-4 py-3.5 transition-colors cursor-pointer ${
+                      isSelected ? 'bg-[#1E4D3B]/35' : 'hover:bg-white/[0.04]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-semibold text-white truncate">
+                            {opp.name}
+                          </span>
+                          <span className="text-xs text-white/55 truncate">
+                            {opp.archetype}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-white/50">
+                          {opp.handedness} · {opp.avgFirstServeMph} mph avg 1st serve
+                        </div>
+                      </div>
+                      {isSelected && (
+                        <span className="inline-flex items-center gap-1 text-xs font-mono font-semibold text-[#DCF218] shrink-0">
+                          <Check className="w-3.5 h-3.5" />
+                          Active
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="mt-2 grid grid-cols-2 gap-2 font-mono text-[11px] text-white/70 tabular-nums">
+                      <div>
+                        <span className="text-white/45">Serve:</span> T {opp.serveTendency.down_the_t}% · Mid{' '}
+                        {opp.serveTendency.middle}% · Wide {opp.serveTendency.out_wide}%
+                      </div>
+                      <div>
+                        <span className="text-white/45">Rally:</span> Diag {crossPct}% · Mid{' '}
+                        {opp.directionLikelihood.middle}% · Line {linePct}%
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -373,8 +373,9 @@ export function computeShotPhysics(
   const postBounceSpeedMps = postBounceSpeedMph * MPH_TO_MPS;
   const postTimeSec = postDist / postBounceSpeedMps;
 
-  const bounceTimeMs = Math.round(preTimeSec * 1000);
-  const postBounceTimeMs = Math.round(postTimeSec * 1000);
+  const MATCH_PACE_SCALE = 0.78;
+  const bounceTimeMs = Math.max(140, Math.round(preTimeSec * 1000 * MATCH_PACE_SCALE));
+  const postBounceTimeMs = Math.max(60, Math.round(postTimeSec * 1000 * MATCH_PACE_SCALE));
   const durationMs = bounceTimeMs + postBounceTimeMs;
 
   // Physical peak height clearing the 0.914m net cleanly
