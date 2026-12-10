@@ -6,7 +6,22 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { ArrowLeft, BookOpen, Check, Eye, Focus, RotateCcw, Users, Volume2, VolumeX, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  BookOpen,
+  Check,
+  Download,
+  Eye,
+  Focus,
+  RotateCcw,
+  Share2,
+  Square,
+  Users,
+  Video,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import type {
   ActiveBallFlight,
   AIOpponentProfile,
@@ -27,6 +42,14 @@ import type {
 import { prepareHDCanvas, renderCourtFrame } from '../game/courtRenderer';
 import { sampleBallFlight } from '../game/projection';
 import { soundEngine } from '../game/sound';
+import {
+  isRecordingSupported,
+  MatchVideoRecorder,
+  type RecordedDecisionPress,
+  type RecordedGameplayClip,
+  type RecorderDecisionButton,
+  type RecorderFrameHUD,
+} from '../game/matchRecorder';
 import {
   applyPointWon,
   createPlayerVolleyStance,
@@ -300,6 +323,12 @@ export function MatchView({
   const [cameraMode, setCameraMode] = useState<CameraMode>(() => readSavedCameraMode());
   const [thumbAlign, setThumbAlign] = useState<ThumbAlign>(() => readSavedThumbAlign());
   const [showOpponentPicker, setShowOpponentPicker] = useState(false);
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [recordedClip, setRecordedClip] = useState<RecordedGameplayClip | null>(null);
+  const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+  const [recordingError, setRecordingError] = useState<string | null>(null);
   const [guideMode, setGuideMode] = useState<boolean>(initialGuideMode);
   const [activeGuideTip, setActiveGuideTip] = useState<GuideTipId | null>(null);
 
@@ -417,13 +446,30 @@ export function MatchView({
   const netExchangeCountRef = useRef<number>(0);
   const lastShotWasPassingAttemptRef = useRef<boolean>(false);
 
+  const recorderRef = useRef<MatchVideoRecorder | null>(null);
+  const lastDecisionPressRef = useRef<RecordedDecisionPress | null>(null);
+  const lastShotReadoutRef = useRef<string>(lastShotReadout);
+  const pointBannerRef = useRef<{
+    winner: 'player' | 'ai';
+    title: string;
+    detail: string;
+  } | null>(null);
+
+  useEffect(() => {
+    lastShotReadoutRef.current = lastShotReadout;
+  }, [lastShotReadout]);
+
+  useEffect(() => {
+    pointBannerRef.current = pointBanner;
+  }, [pointBanner]);
+
   useEffect(() => {
     guideModeRef.current = guideMode;
   }, [guideMode]);
 
   useEffect(() => {
-    isOverlayPausedRef.current = activeGuideTip !== null || showOpponentPicker;
-  }, [activeGuideTip, showOpponentPicker]);
+    isOverlayPausedRef.current = activeGuideTip !== null || showOpponentPicker || showShareModal;
+  }, [activeGuideTip, showOpponentPicker, showShareModal]);
 
   const handleToggleGuideMode = useCallback(() => {
     setGuideMode((prev) => {
@@ -457,7 +503,7 @@ export function MatchView({
 
   // Automatically trigger contextual Guide pause cards at live moments during gameplay
   useEffect(() => {
-    if (!guideMode || showOpponentPicker || activeGuideTip !== null) return;
+    if (!guideMode || showOpponentPicker || showShareModal || activeGuideTip !== null) return;
 
     if (phase === 'PLAYER_DICTATE' || phase === 'PLAYER_SERVE_CHOOSE') {
       if (!shownGuideTipsRef.current.has('dictate_decision')) {
@@ -482,32 +528,250 @@ export function MatchView({
       }, 220);
       return () => window.clearTimeout(timer);
     }
-  }, [activeGuideTip, guideMode, phase, showOpponentPicker]);
+  }, [activeGuideTip, guideMode, phase, showOpponentPicker, showShareModal]);
+
+  const selectCameraMode = useCallback((next: CameraMode) => {
+    cameraModeRef.current = next;
+    setCameraMode(next);
+    if (next === 'first_person') {
+      cameraFocusRef.current.x = playerPosRef.current.x;
+      cameraFocusRef.current.z = playerPosRef.current.z;
+      cameraLookXRef.current = aiPosRef.current.x * 0.3;
+    } else if (next === 'fixed') {
+      cameraFocusRef.current.x = 0;
+      cameraFocusRef.current.z = 0;
+      cameraLookXRef.current = 0;
+    } else {
+      cameraFocusRef.current.x = playerPosRef.current.x * 0.5;
+      cameraFocusRef.current.z = Math.max(-1.0, Math.min(4.2, (playerPosRef.current.z + 11.6) * 0.42));
+    }
+    try {
+      window.localStorage.setItem(CAMERA_MODE_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage write failures
+    }
+  }, []);
 
   const cycleCameraMode = useCallback(() => {
-    setCameraMode((prev) => {
-      const next: CameraMode =
-        prev === 'first_person' ? 'follow' : prev === 'follow' ? 'fixed' : 'first_person';
-      cameraModeRef.current = next;
-      if (next === 'first_person') {
-        cameraFocusRef.current.x = playerPosRef.current.x;
-        cameraFocusRef.current.z = playerPosRef.current.z;
-        cameraLookXRef.current = aiPosRef.current.x * 0.3;
-      } else if (next === 'fixed') {
-        cameraFocusRef.current.x = 0;
-        cameraFocusRef.current.z = 0;
-        cameraLookXRef.current = 0;
-      } else {
-        cameraFocusRef.current.x = playerPosRef.current.x * 0.5;
-        cameraFocusRef.current.z = Math.max(-1.0, Math.min(4.2, (playerPosRef.current.z + 11.6) * 0.42));
+    const cur = cameraModeRef.current;
+    const next: CameraMode =
+      cur === 'first_person' ? 'follow' : cur === 'follow' ? 'fixed' : 'first_person';
+    selectCameraMode(next);
+  }, [selectCameraMode]);
+
+  const buildRecorderHud = useCallback(
+    (nowMs: number): RecorderFrameHUD => {
+      const curScore = scoreRef.current;
+      const curPhase = phaseRef.current;
+      const curTactic = tacticRef.current;
+      const side = getCourtSideForScore(curScore);
+      const pts = formatPointScore(curScore.playerPoints, curScore.aiPoints, Boolean(curScore.isTiebreak));
+
+      let activeButtons: RecorderDecisionButton[] = [];
+      let decisionTitle = '';
+
+      if (curPhase === 'PLAYER_SERVE_CHOOSE') {
+        decisionTitle = `Dictate Serve · ${serveAttemptRef.current === 1 ? '1st Serve' : '2nd Serve'}`;
+        const zones = getSpatialServeZones(side, true);
+        activeButtons = zones.map((zone) => {
+          const info = getServeVisualDirection(zone, side, true);
+          const err = getShotErrorChance('serve', curTactic, zone);
+          return {
+            arrow: info.arrow,
+            label: info.label,
+            sublabel: `${err.errorPct}% fault`,
+            hovered: hoverServeRef.current === zone,
+          };
+        });
+      } else if (curPhase === 'PLAYER_DICTATE') {
+        const shotKind = dictateShotKindRef.current;
+        decisionTitle = `Dictate ${shotKind === 'return' ? 'Return' : shotKind === 'volley' ? 'Volley' : 'Shot'}`;
+        const strikeX = dictationStanceRef.current?.ballStrikeX ?? playerPosRef.current.x;
+        const dirs = sortDirectionsSpatially(
+          dictationStanceRef.current?.availableDirections ?? ['crosscourt', 'middle', 'down_the_line'],
+          strikeX,
+          false,
+          'Right-handed'
+        );
+        activeButtons = dirs.map((dir) => {
+          const info = getShotVisualDirection(dir, strikeX, false, 'Right-handed');
+          const err = getShotErrorChance(
+            shotKind,
+            curTactic,
+            dir,
+            shotKind === 'return' ? returnPositionRef.current : undefined
+          );
+          return {
+            arrow: info.arrow,
+            label: info.label,
+            sublabel: `${err.errorPct}% err`,
+            hovered: hoverDirRef.current === dir,
+          };
+        });
       }
+
+      const remainingMs =
+        curPhase === 'PLAYER_SERVE_CHOOSE' || curPhase === 'PLAYER_DICTATE'
+          ? Math.max(0, timerDeadlineRef.current - nowMs)
+          : 0;
+      const totalMs = Math.max(1, timerTotalRef.current);
+
+      return {
+        opponentName: opponent.name,
+        playerGames: curScore.playerGames,
+        aiGames: curScore.aiGames,
+        playerPoints: pts.player,
+        aiPoints: pts.ai,
+        server: curScore.server,
+        isTiebreak: Boolean(curScore.isTiebreak),
+        cameraMode: cameraModeRef.current,
+        phase: curPhase,
+        decisionTitle,
+        tactic: curTactic,
+        activeButtons,
+        countdownRatio: remainingMs / totalMs,
+        countdownSeconds: remainingMs / 1000,
+        lastShotReadout: lastShotReadoutRef.current,
+        pointBanner: pointBannerRef.current,
+        lastDecisionPress: lastDecisionPressRef.current,
+        nowMs,
+      };
+    },
+    [opponent.name]
+  );
+
+  // Update recording timer display while actively recording
+  useEffect(() => {
+    if (!isRecording) return;
+    const id = window.setInterval(() => {
+      if (recorderRef.current?.isRecording()) {
+        setRecordingSeconds(recorderRef.current.getElapsedSec());
+      }
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [isRecording]);
+
+  // Clean up recorder and object URL on unmount
+  useEffect(() => {
+    return () => {
+      recorderRef.current?.dispose();
+      recorderRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (recordedClip?.url) {
+        URL.revokeObjectURL(recordedClip.url);
+      }
+    };
+  }, [recordedClip]);
+
+  const handleStartRecording = useCallback(() => {
+    setRecordingError(null);
+    setShareFeedback(null);
+
+    if (!isRecordingSupported()) {
+      setRecordingError(
+        'In-app video recording is not supported in this browser. Try Chrome, Safari 14.5+, or Edge.'
+      );
+      return;
+    }
+
+    const canvas = canvasRef.current;
+    if (!canvas) {
+      setRecordingError('Court canvas is not ready yet. Please try again.');
+      return;
+    }
+
+    try {
+      recorderRef.current?.dispose();
+      const isPortraitViewport = window.innerHeight > window.innerWidth * 1.05;
+      const recorder = new MatchVideoRecorder(isPortraitViewport);
+      const audioTrack = soundEngine.getRecordingAudioTrack();
+      recorder.start(canvas, buildRecorderHud(performance.now()), audioTrack);
+      recorderRef.current = recorder;
+      setRecordedClip(null);
+      setRecordingSeconds(0);
+      setIsRecording(true);
+      setShowShareModal(false);
+    } catch {
+      setRecordingError('Could not start gameplay recording on this device.');
+    }
+  }, [buildRecorderHud]);
+
+  const handleStopRecording = useCallback(async () => {
+    const recorder = recorderRef.current;
+    if (!recorder || !recorder.isRecording()) {
+      setIsRecording(false);
+      return;
+    }
+
+    setIsRecording(false);
+    const clip = await recorder.stop();
+    recorderRef.current = null;
+
+    if (clip) {
+      setRecordedClip(clip);
+      setShareFeedback(null);
+      setShowShareModal(true);
+    } else {
+      setRecordingError('Recording was too short to save. Try recording a few seconds of play.');
+      setShowShareModal(true);
+    }
+  }, []);
+
+  const handleDownloadClip = useCallback((clip: RecordedGameplayClip) => {
+    const link = document.createElement('a');
+    link.href = clip.url;
+    link.download = clip.filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setShareFeedback(
+      'Clip downloaded! Ready to upload to Instagram Reels, TikTok, YouTube Shorts, or X.'
+    );
+  }, []);
+
+  const handleShareClip = useCallback(
+    async (clip: RecordedGameplayClip) => {
+      setShareFeedback(null);
       try {
-        window.localStorage.setItem(CAMERA_MODE_STORAGE_KEY, next);
-      } catch {
-        // Ignore storage write failures
+        const videoFile = new File([clip.blob], clip.filename, {
+          type: clip.mimeType || (clip.extension === 'mp4' ? 'video/mp4' : 'video/webm'),
+        });
+        const shareData: ShareData = {
+          title: 'VTennis Gameplay Clip',
+          text: `Watch my VTennis match against ${opponent.name}!`,
+          files: [videoFile],
+        };
+
+        if (
+          typeof navigator !== 'undefined' &&
+          typeof navigator.share === 'function' &&
+          typeof navigator.canShare === 'function' &&
+          navigator.canShare(shareData)
+        ) {
+          await navigator.share(shareData);
+          setShareFeedback('Shared from your device!');
+          return;
+        }
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          return;
+        }
       }
-      return next;
-    });
+
+      // Clean fallback for desktop or browsers without native file share: download ready for social upload
+      handleDownloadClip(clip);
+    },
+    [handleDownloadClip, opponent.name]
+  );
+
+  const handleDiscardClip = useCallback(() => {
+    setRecordedClip(null);
+    setShareFeedback(null);
+    setRecordingError(null);
   }, []);
 
   const clearSecondServeTimeout = useCallback(() => {
@@ -2021,6 +2285,33 @@ export function MatchView({
       const steppedInReturnBonus = aggressiveReturnBonusRef.current;
       const isShortPutaway = strikeZ > -9.2;
       const activeReturnPos = currentShotKind === 'return' ? returnPositionRef.current : undefined;
+
+      // Capture exact pressed button snapshot for gameplay video recording
+      const orderedDirs = sortDirectionsSpatially(
+        availableDirs,
+        strikeX,
+        false,
+        'Right-handed'
+      );
+      const pressedIdx = Math.max(0, orderedDirs.indexOf(direction));
+      const pressedInfo = getShotVisualDirection(direction, strikeX, false, 'Right-handed');
+      lastDecisionPressRef.current = {
+        title: `Dictate ${currentShotKind === 'return' ? 'Return' : isVolley ? 'Volley' : 'Shot'}`,
+        speed: activeTactic,
+        buttons: orderedDirs.map((d) => {
+          const dInfo = getShotVisualDirection(d, strikeX, false, 'Right-handed');
+          const dErr = getShotErrorChance(currentShotKind, activeTactic, d, activeReturnPos);
+          return {
+            arrow: dInfo.arrow,
+            label: dInfo.label,
+            sublabel: `${dErr.errorPct}% err`,
+          };
+        }),
+        pressedIndex: pressedIdx,
+        pressedLabel: `${pressedInfo.arrow} ${pressedInfo.label}`,
+        isAuto,
+        pressedAtMs: performance.now(),
+      };
       const opponentAtNet = aiAtNetRef.current;
       const answeringPassAttempt = isVolley && lastShotWasPassingAttemptRef.current;
       const netPlayActive =
@@ -2349,14 +2640,42 @@ export function MatchView({
     (zoneInput: ServeZone | null, autoChosen = false) => {
       if (phaseRef.current !== 'PLAYER_SERVE_CHOOSE') return;
       const allZones: readonly ServeZone[] = ['down_the_t', 'middle', 'out_wide'];
+      const isAuto = autoChosen || zoneInput === null;
       const chosenZone: ServeZone =
         zoneInput ?? allZones[Math.floor(Math.random() * allZones.length)];
-      const chosenTactic: TacticStyle =
-        autoChosen || zoneInput === null ? (Math.random() < 0.5 ? 'fast' : 'slow') : tacticRef.current;
-      if (autoChosen || zoneInput === null) {
+      const chosenTactic: TacticStyle = isAuto
+        ? Math.random() < 0.5
+          ? 'fast'
+          : 'slow'
+        : tacticRef.current;
+      if (isAuto) {
         tacticRef.current = chosenTactic;
         setTactic(chosenTactic);
       }
+
+      // Capture exact pressed serve button snapshot for gameplay video recording
+      const side = getCourtSideForScore(scoreRef.current);
+      const orderedZones = getSpatialServeZones(side, true);
+      const pressedIdx = Math.max(0, orderedZones.indexOf(chosenZone));
+      const pressedInfo = getServeVisualDirection(chosenZone, side, true);
+      lastDecisionPressRef.current = {
+        title: `Dictate Serve · ${serveAttemptRef.current === 1 ? '1st Serve' : '2nd Serve'}`,
+        speed: chosenTactic,
+        buttons: orderedZones.map((z) => {
+          const zInfo = getServeVisualDirection(z, side, true);
+          const zErr = getShotErrorChance('serve', chosenTactic, z);
+          return {
+            arrow: zInfo.arrow,
+            label: zInfo.label,
+            sublabel: `${zErr.errorPct}% fault`,
+          };
+        }),
+        pressedIndex: pressedIdx,
+        pressedLabel: `${pressedInfo.arrow} ${pressedInfo.label}`,
+        isAuto,
+        pressedAtMs: performance.now(),
+      };
+
       firePlayerServe(chosenZone, chosenTactic, false);
     },
     [firePlayerServe]
@@ -2367,6 +2686,13 @@ export function MatchView({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
       const key = e.key.toLowerCase();
+
+      if (showShareModal) {
+        if (e.key === 'Escape') {
+          setShowShareModal(false);
+        }
+        return;
+      }
 
       if (showOpponentPicker) {
         if (e.key === 'Escape') {
@@ -2439,6 +2765,7 @@ export function MatchView({
     handleDictateShot,
     handlePlayerServe,
     showOpponentPicker,
+    showShareModal,
   ]);
 
   // Master Ultra-HD 30fps Game & Physics Loop
@@ -3057,6 +3384,10 @@ export function MatchView({
                   ? 'serve_player'
                   : null,
           });
+
+          if (recorderRef.current?.isRecording() && !isOverlayPausedRef.current) {
+            recorderRef.current.drawFrame(canvas, buildRecorderHud(now));
+          }
         }
       }
 
@@ -3066,6 +3397,7 @@ export function MatchView({
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
   }, [
+    buildRecorderHud,
     concludePoint,
     executeAutoPlayerShot,
     handleDictateShot,
@@ -3294,6 +3626,41 @@ export function MatchView({
                     ? 'Follow Cam'
                     : 'Fixed Cam'}
               </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (isRecording) {
+                  void handleStopRecording();
+                } else {
+                  setShareFeedback(null);
+                  setRecordingError(null);
+                  setShowShareModal(true);
+                }
+              }}
+              aria-label={isRecording ? 'Stop recording and share clip' : 'Share and record gameplay'}
+              title={isRecording ? 'Stop recording & preview clip' : 'Record & share gameplay'}
+              className={`inline-flex items-center justify-center gap-1 min-h-[36px] min-w-[34px] sm:min-h-0 sm:min-w-0 px-1.5 sm:px-0 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded ${
+                isRecording ? 'text-rose-400 hover:text-rose-300' : 'text-white/75 hover:text-white'
+              }`}
+            >
+              {isRecording ? (
+                <>
+                  <span
+                    className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="font-mono text-[11px] tabular-nums">
+                    {Math.floor(recordingSeconds / 60)}:
+                    {String(recordingSeconds % 60).padStart(2, '0')}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Share2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                  <span className="hidden md:inline">Share</span>
+                </>
+              )}
             </button>
             <button
               type="button"
@@ -3897,6 +4264,190 @@ export function MatchView({
                   </button>
                 );
               })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Share & Record Gameplay Modal */}
+      {showShareModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="share-record-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3 sm:p-4"
+          onClick={() => setShowShareModal(false)}
+        >
+          <div
+            className="w-full max-w-md max-h-[88dvh] flex flex-col rounded-lg bg-[#151E1B] border border-white/15 text-[#F4F6F4] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 px-4 py-3.5 border-b border-white/10">
+              <div>
+                <h2
+                  id="share-record-title"
+                  className="text-base font-semibold tracking-tight text-white"
+                >
+                  Share &amp; Record Gameplay
+                </h2>
+                <p className="mt-0.5 text-xs text-white/60">
+                  Record your match with live decision buttons shown on screen to share on social media.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowShareModal(false)}
+                aria-label="Close share and record modal"
+                className="p-2 -m-1 text-white/60 hover:text-white transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-4">
+              {/* Camera View Picker for Recording */}
+              <div>
+                <div className="flex items-center justify-between text-[11px] font-mono text-white/60">
+                  <span>Camera View</span>
+                  <span className="text-[#DCF218]">Switchable anytime</span>
+                </div>
+                <div className="mt-1.5 grid grid-cols-3 gap-1 p-1 rounded-md bg-black/35">
+                  {(
+                    [
+                      { id: 'first_person' as const, label: '1st Person' },
+                      { id: 'follow' as const, label: 'Follow Cam' },
+                      { id: 'fixed' as const, label: 'Fixed Cam' },
+                    ] as const
+                  ).map((cam) => (
+                    <button
+                      key={cam.id}
+                      type="button"
+                      onClick={() => selectCameraMode(cam.id)}
+                      className={`min-h-[36px] px-2 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                        cameraMode === cam.id
+                          ? 'bg-[#DCF218] text-[#111715] font-semibold'
+                          : 'text-white/70 hover:text-white'
+                      }`}
+                    >
+                      {cam.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {recordingError && (
+                <div className="px-3 py-2.5 rounded-md bg-rose-500/15 border border-rose-400/30 text-xs text-rose-200 leading-relaxed">
+                  {recordingError}
+                </div>
+              )}
+
+              {/* Active Recording State */}
+              {isRecording ? (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between px-3 py-2.5 rounded-md bg-rose-500/10 border border-rose-400/30">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-rose-300">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse"
+                        aria-hidden="true"
+                      />
+                      <span>Recording Live Gameplay</span>
+                    </div>
+                    <span className="font-mono text-xs font-semibold text-white tabular-nums">
+                      {Math.floor(recordingSeconds / 60)}:
+                      {String(recordingSeconds % 60).padStart(2, '0')}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleStopRecording()}
+                    className="w-full min-h-[46px] px-4 py-2.5 rounded-md bg-rose-500 hover:bg-rose-400 text-white text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Square className="w-4 h-4 fill-current" />
+                    <span>Stop &amp; Preview Clip</span>
+                  </button>
+                </div>
+              ) : recordedClip ? (
+                /* Recorded Clip Preview & Social Media Share Controls */
+                <div className="space-y-3">
+                  <div className="rounded-md overflow-hidden border border-white/15 bg-black">
+                    <video
+                      src={recordedClip.url}
+                      controls
+                      playsInline
+                      className="w-full max-h-[240px] object-contain bg-black"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between text-[11px] font-mono text-white/60 tabular-nums">
+                    <span>
+                      {recordedClip.cameraLabel} · {recordedClip.durationSec}s clip
+                    </span>
+                    <span className="uppercase">{recordedClip.extension}</span>
+                  </div>
+
+                  {shareFeedback && (
+                    <div className="px-3 py-2 rounded-md bg-[#1E4D3B]/45 border border-[#DCF218]/35 text-xs text-[#DCF218] leading-relaxed">
+                      {shareFeedback}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => void handleShareClip(recordedClip)}
+                    className="w-full min-h-[46px] px-4 py-2.5 rounded-md bg-[#DCF218] hover:bg-[#cde312] text-[#111715] text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Share2 className="w-4 h-4" />
+                    <span>Share to Social Media</span>
+                  </button>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadClip(recordedClip)}
+                      className="min-h-[42px] px-3 py-2 rounded-md border border-white/20 hover:bg-white/10 text-white text-xs sm:text-sm font-medium transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDiscardClip}
+                      className="min-h-[42px] px-3 py-2 rounded-md border border-white/20 hover:bg-white/10 text-white/80 hover:text-white text-xs sm:text-sm font-medium transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Video className="w-3.5 h-3.5" />
+                      <span>Record New</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                /* Ready to Record State */
+                <div className="space-y-3">
+                  <div className="p-3 rounded-md bg-white/[0.03] border border-white/10 space-y-1.5 text-xs text-white/75 leading-relaxed">
+                    <p>
+                      <strong className="text-white font-semibold">What gets recorded:</strong>{' '}
+                      Full court gameplay from your chosen camera angle, live scoreboard, and the
+                      exact decision buttons you press during each serve or rally shot.
+                    </p>
+                    <p className="text-white/60">
+                      Tap the red timer in the top bar whenever you want to stop and share your clip
+                      to Instagram Reels, TikTok, YouTube Shorts, or X.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleStartRecording}
+                    className="w-full min-h-[46px] px-4 py-2.5 rounded-md bg-[#DCF218] hover:bg-[#cde312] text-[#111715] text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Video className="w-4 h-4" />
+                    <span>Start Recording</span>
+                  </button>
+
+                  <p className="text-[11px] text-white/45 text-center leading-snug">
+                    Recorded 100% locally on your device — nothing is uploaded until you choose to share.
+                  </p>
+                </div>
+              )}
             </div>
           </div>
         </div>

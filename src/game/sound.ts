@@ -1,15 +1,20 @@
 class TennisSoundEngine {
   private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private recordDest: MediaStreamAudioDestinationNode | null = null;
   private muted = false;
 
-  private ensureContext(): AudioContext | null {
-    if (this.muted || typeof window === 'undefined') return null;
+  private ensureContext(allowWhenMuted = false): AudioContext | null {
+    if ((this.muted && !allowWhenMuted) || typeof window === 'undefined') return null;
     if (!this.ctx) {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return null;
       this.ctx = new AudioCtx();
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.setValueAtTime(this.muted ? 0 : 1, this.ctx.currentTime);
+      this.masterGain.connect(this.ctx.destination);
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
@@ -17,8 +22,36 @@ class TennisSoundEngine {
     return this.ctx;
   }
 
+  private getOutputNode(ctx: AudioContext): AudioNode {
+    if (!this.masterGain) {
+      this.masterGain = ctx.createGain();
+      this.masterGain.gain.setValueAtTime(this.muted ? 0 : 1, ctx.currentTime);
+      this.masterGain.connect(ctx.destination);
+    }
+    return this.masterGain;
+  }
+
+  public getRecordingAudioTrack(): MediaStreamTrack | null {
+    try {
+      const ctx = this.ensureContext(true);
+      if (!ctx || typeof ctx.createMediaStreamDestination !== 'function') return null;
+      const out = this.getOutputNode(ctx);
+      if (!this.recordDest) {
+        this.recordDest = ctx.createMediaStreamDestination();
+        out.connect(this.recordDest);
+      }
+      const tracks = this.recordDest.stream.getAudioTracks();
+      return tracks.length > 0 ? tracks[0] : null;
+    } catch {
+      return null;
+    }
+  }
+
   public setMuted(muted: boolean) {
     this.muted = muted;
+    if (this.ctx && this.masterGain) {
+      this.masterGain.gain.setValueAtTime(muted ? 0 : 1, this.ctx.currentTime);
+    }
   }
 
   public isMuted(): boolean {
@@ -27,6 +60,8 @@ class TennisSoundEngine {
 
   public shutdown() {
     this.muted = true;
+    this.recordDest = null;
+    this.masterGain = null;
     if (this.ctx) {
       const activeCtx = this.ctx;
       this.ctx = null;
@@ -37,6 +72,7 @@ class TennisSoundEngine {
   public playHit(intensity: 'serve' | 'aggressive' | 'normal' | 'defensive' = 'normal') {
     const ctx = this.ensureContext();
     if (!ctx) return;
+    const output = this.getOutputNode(ctx);
 
     const now = ctx.currentTime;
 
@@ -63,7 +99,7 @@ class TennisSoundEngine {
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
 
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(output);
     osc.start(now);
     osc.stop(now + 0.1);
 
@@ -77,7 +113,7 @@ class TennisSoundEngine {
     snapGain.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
 
     snapOsc.connect(snapGain);
-    snapGain.connect(ctx.destination);
+    snapGain.connect(output);
     snapOsc.start(now);
     snapOsc.stop(now + 0.045);
   }
@@ -85,6 +121,7 @@ class TennisSoundEngine {
   public playBounce() {
     const ctx = this.ensureContext();
     if (!ctx) return;
+    const output = this.getOutputNode(ctx);
 
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
@@ -97,7 +134,7 @@ class TennisSoundEngine {
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
 
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(output);
     osc.start(now);
     osc.stop(now + 0.07);
   }
@@ -105,6 +142,7 @@ class TennisSoundEngine {
   public playTick(urgent = false) {
     const ctx = this.ensureContext();
     if (!ctx) return;
+    const output = this.getOutputNode(ctx);
 
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
@@ -115,7 +153,7 @@ class TennisSoundEngine {
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.03);
 
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(output);
     osc.start(now);
     osc.stop(now + 0.035);
   }
@@ -123,6 +161,7 @@ class TennisSoundEngine {
   public playPointResult(playerWon: boolean) {
     const ctx = this.ensureContext();
     if (!ctx) return;
+    const output = this.getOutputNode(ctx);
 
     const now = ctx.currentTime;
     const freqs = playerWon ? [440, 554.37] : [260, 196];
@@ -135,7 +174,7 @@ class TennisSoundEngine {
       gain.gain.setValueAtTime(0.08, start);
       gain.gain.exponentialRampToValueAtTime(0.001, start + 0.22);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(output);
       osc.start(start);
       osc.stop(start + 0.24);
     });
