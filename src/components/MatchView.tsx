@@ -66,6 +66,7 @@ import {
   generatePlayerServe,
   generateVolleyWinnerFlight,
   getCourtSideForScore,
+  getOpponentServeAceChance,
   getServeVisualDirection,
   getShotErrorChance,
   getShotVisualDirection,
@@ -120,11 +121,24 @@ const GUIDE_TIPS: Record<
   },
   dictate_decision: {
     stepLabel: 'Guide · Dictating Your Shot',
-    title: 'Aim with Direction Lines, Speed & Error %',
-    body: 'When play pauses for you to dictate a serve, return, rally shot, or volley, target lines and error % appear on court. Switch between Fast (more power, higher error %) and Slow (safer control), then pick your direction before time runs out — otherwise a random shot is played.',
+    title: 'Aim with Direction Lines & Error %',
+    body: 'When play pauses for you to dictate a serve, return, rally shot, or volley, target lines and error % appear on court. The computer automatically chooses the ball speed (Fast or Slow) and displays it next to your shot options — just pick your direction before time runs out, otherwise a random direction is played.',
     ctaLabel: 'Got it — Hit Your Shot',
   },
 };
+
+function rollComputerBallSpeed(
+  context: 'serve_1' | 'serve_2' | 'return' | 'groundstroke' | 'volley',
+  incomingSpeed?: ShotSpeedBucket
+): TacticStyle {
+  if (context === 'serve_1') return Math.random() < 0.68 ? 'fast' : 'slow';
+  if (context === 'serve_2') return Math.random() < 0.24 ? 'fast' : 'slow';
+  if (context === 'volley') return Math.random() < 0.6 ? 'fast' : 'slow';
+  if (context === 'return') {
+    return Math.random() < (incomingSpeed === 'fast' ? 0.42 : 0.54) ? 'fast' : 'slow';
+  }
+  return Math.random() < 0.52 ? 'fast' : 'slow';
+}
 
 function pickVolleyWinPattern(
   isSlow: boolean,
@@ -833,7 +847,7 @@ export function MatchView({
   }, []);
 
   const beginPlayerDictatePhase = useCallback(
-    (headline = 'Dictate — choose speed and direction') => {
+    (headline = 'Dictate — choose your shot direction') => {
       const now = performance.now();
       timerStartRef.current = now;
       timerTotalRef.current = DECISION_WINDOW_MS;
@@ -859,6 +873,10 @@ export function MatchView({
       markUserChoiceTriggered();
       dictateShotKindRef.current = shotKind;
       setDictateShotKind(shotKind);
+
+      const computerSpeed = rollComputerBallSpeed(shotKind, incomingSpeed);
+      tacticRef.current = computerSpeed;
+      setTactic(computerSpeed);
 
       const rawStance =
         shotKind === 'volley'
@@ -909,7 +927,7 @@ export function MatchView({
       setHoverDirection(null);
       setHoverServeZone(null);
 
-      beginPlayerDictatePhase(`${contextTitle} — choose speed and direction`);
+      beginPlayerDictatePhase(`${contextTitle} — choose direction`);
     },
     [beginPlayerDictatePhase, markUserChoiceTriggered]
   );
@@ -1959,6 +1977,9 @@ export function MatchView({
               aiVelRef.current = { vx: 0, vz: 0 };
 
               if (!isAutoServe) {
+                const computerSpeed = rollComputerBallSpeed('serve_2');
+                tacticRef.current = computerSpeed;
+                setTactic(computerSpeed);
                 const now = performance.now();
                 timerStartRef.current = now;
                 timerTotalRef.current = DECISION_WINDOW_MS;
@@ -1967,7 +1988,7 @@ export function MatchView({
                 setCountdownTotalMs(DECISION_WINDOW_MS);
                 setCountdownMs(DECISION_WINDOW_MS);
                 setStatusHeadline(
-                  `Your 2nd Serve · ${side === 'deuce' ? 'Deuce Court' : 'Ad Court'} — choose speed & direction`
+                  `Your 2nd Serve · ${side === 'deuce' ? 'Deuce Court' : 'Ad Court'} — choose direction`
                 );
                 setPhaseSafe('PLAYER_SERVE_CHOOSE');
               } else {
@@ -2105,6 +2126,9 @@ export function MatchView({
 
         if (triggerUserServe) {
           markUserChoiceTriggered();
+          const computerSpeed = rollComputerBallSpeed('serve_1');
+          tacticRef.current = computerSpeed;
+          setTactic(computerSpeed);
           const now = performance.now();
           timerStartRef.current = now;
           timerTotalRef.current = DECISION_WINDOW_MS;
@@ -2113,9 +2137,9 @@ export function MatchView({
           setCountdownTotalMs(DECISION_WINDOW_MS);
           setCountdownMs(DECISION_WINDOW_MS);
           setStatusHeadline(
-            `Your Serve Moment · ${side === 'deuce' ? 'Deuce Court' : 'Ad Court'} — choose speed & direction`
+            `Your Serve Moment · ${side === 'deuce' ? 'Deuce Court' : 'Ad Court'} — choose direction`
           );
-          setLastShotReadout('Dictate your serve — check error % for speed & direction');
+          setLastShotReadout('Dictate your serve — check computer ball speed & error %');
           setPhaseSafe('PLAYER_SERVE_CHOOSE');
         } else {
           // Execute a pre-set auto-serve for the user's character
@@ -2270,15 +2294,7 @@ export function MatchView({
       const direction: ShotDirection =
         directionInput ?? availableDirs[Math.floor(Math.random() * availableDirs.length)];
 
-      const activeTactic: TacticStyle = isAuto
-        ? Math.random() < 0.5
-          ? 'fast'
-          : 'slow'
-        : tacticRef.current;
-      if (isAuto) {
-        tacticRef.current = activeTactic;
-        setTactic(activeTactic);
-      }
+      const activeTactic: TacticStyle = tacticRef.current;
 
       const strikeX = currentStance?.ballStrikeX ?? playerPosRef.current.x;
       const strikeZ = currentStance?.playerPosZ ?? (isVolley ? NET_Z_PLAYER : -11.4);
@@ -2643,15 +2659,7 @@ export function MatchView({
       const isAuto = autoChosen || zoneInput === null;
       const chosenZone: ServeZone =
         zoneInput ?? allZones[Math.floor(Math.random() * allZones.length)];
-      const chosenTactic: TacticStyle = isAuto
-        ? Math.random() < 0.5
-          ? 'fast'
-          : 'slow'
-        : tacticRef.current;
-      if (isAuto) {
-        tacticRef.current = chosenTactic;
-        setTactic(chosenTactic);
-      }
+      const chosenTactic: TacticStyle = tacticRef.current;
 
       // Capture exact pressed serve button snapshot for gameplay video recording
       const side = getCourtSideForScore(scoreRef.current);
@@ -2719,9 +2727,7 @@ export function MatchView({
 
       if (currentPhase === 'PLAYER_SERVE_CHOOSE') {
         const zones = getSpatialServeZones(side, true);
-        if (key === 'q') setTactic('fast');
-        else if (key === 'e') setTactic('slow');
-        else if (key === '1' || key === 'a' || e.key === 'ArrowLeft') handlePlayerServe(zones[0]);
+        if (key === '1' || key === 'a' || e.key === 'ArrowLeft') handlePlayerServe(zones[0]);
         else if (key === '2' || key === 's' || e.key === 'ArrowDown') handlePlayerServe(zones[1]);
         else if (key === '3' || key === 'd' || e.key === 'ArrowRight') handlePlayerServe(zones[2]);
         return;
@@ -2735,9 +2741,7 @@ export function MatchView({
           false,
           'Right-handed'
         );
-        if (key === 'q') setTactic('fast');
-        else if (key === 'e') setTactic('slow');
-        else if (key === '1' || key === 'a' || e.key === 'ArrowLeft') {
+        if (key === '1' || key === 'a' || e.key === 'ArrowLeft') {
           e.preventDefault();
           handleDictateShot(allowed[0]);
         } else if (key === '2' || key === 's' || e.key === 'ArrowDown') {
@@ -2787,6 +2791,7 @@ export function MatchView({
       const side = getCourtSideForScore(scoreRef.current);
 
       let aiTossBall: Vec3 | null = null;
+      let aiServeTossProgress = 0;
 
       if (isOverlayPausedRef.current) {
         // Freeze physics & shift active countdown deadlines forward so no decision time is lost while reading
@@ -2864,10 +2869,10 @@ export function MatchView({
         }
 
         if (aiSwingRef.current > 0) {
-          aiSwingRef.current = Math.max(0, aiSwingRef.current - dt / 195);
+          aiSwingRef.current = Math.max(0, aiSwingRef.current - dt / 260);
         }
         if (playerSwingRef.current > 0) {
-          playerSwingRef.current = Math.max(0, playerSwingRef.current - dt / 195);
+          playerSwingRef.current = Math.max(0, playerSwingRef.current - dt / 260);
         }
 
         if (bounceMarkRef.current) {
@@ -2907,6 +2912,7 @@ export function MatchView({
         } else if (curPhase === 'AI_SERVE_TOSS' && pendingServeRef.current) {
           aiTossElapsedRef.current += dt;
           const u = Math.min(1, aiTossElapsedRef.current / TOSS_DURATION_MS);
+          aiServeTossProgress = u;
           const serve = pendingServeRef.current;
 
           const cueOffset =
@@ -2975,16 +2981,14 @@ export function MatchView({
               const serveVisual = getServeVisualDirection(serve.zone, side, false);
               const serveDesc = `${serveVisual.arrow} ${serveVisual.label} · ${serve.outcome.speedMph} mph`;
               const activePos = returnPositionRef.current;
-              const autoAceChance =
-                serve.zone === 'middle'
-                  ? 0
-                  : serve.outcome.speedBucket === 'fast'
-                    ? activePos === 'deep'
-                      ? 0.08
-                      : activePos === 'up'
-                        ? 0.2
-                        : 0.14
-                    : 0.03;
+              const autoAceChance = getOpponentServeAceChance(
+                opponent,
+                serve.zone,
+                serve.outcome.speedBucket,
+                serve.outcome.speedMph,
+                serveAttemptRef.current,
+                activePos
+              );
               const isAutoAce = Math.random() < autoAceChance;
 
               playerTargetPosRef.current = {
@@ -3361,10 +3365,15 @@ export function MatchView({
             bounceMark: bounceMarkRef.current,
             aiPos: aiPosRef.current,
             playerPos: playerPosRef.current,
+            aiVel: aiVelRef.current,
+            playerVel: playerVelRef.current,
             playerStrikeX: dictationStanceRef.current?.ballStrikeX,
             aiSwingProgress: aiSwingRef.current,
             playerSwingProgress: playerSwingRef.current,
             aiTossBall,
+            aiServeTossProgress,
+            opponentId: opponent.id,
+            animTimeMs: now,
             courtSide: side,
             aiHandedness: opponent.handedness,
             cameraFocus: cameraFocusRef.current,
@@ -3439,58 +3448,26 @@ export function MatchView({
         ? 'w-[264px] max-w-full mx-auto sm:w-full sm:mx-0'
         : 'w-[264px] max-w-full ml-auto sm:w-full sm:mx-0';
 
-  const renderSpeedToggle = (enabled: boolean) => (
-    <div className="grid grid-cols-2 sm:flex items-center gap-1 bg-black/35 p-1 rounded-lg sm:rounded-md shrink-0 w-full sm:w-auto h-11">
-      <button
-        type="button"
-        disabled={!enabled}
-        {...makeInstantPress(() => setTactic('fast'), enabled)}
-        className={`h-full px-2 sm:px-2.5 rounded-md sm:rounded transition-[colors,transform] duration-75 active:scale-[0.97] touch-manipulation whitespace-nowrap flex flex-col justify-center leading-tight text-center sm:text-left ${
-          !enabled
-            ? tactic === 'fast'
-              ? 'bg-white/10 text-white/40 cursor-not-allowed'
-              : 'text-white/25 cursor-not-allowed'
-            : tactic === 'fast'
-              ? 'bg-[#DCF218] text-[#111715] cursor-pointer'
-              : 'text-white/70 hover:text-white cursor-pointer'
-        }`}
-      >
-        <span className="text-xs font-semibold">
-          Fast <span className="hidden sm:inline">[Q]</span>
+  const renderComputerSpeedDisplay = () => (
+    <div
+      aria-label={`Computer chosen ball speed: ${tactic === 'fast' ? 'Fast' : 'Slow'}`}
+      className="flex items-center justify-between sm:justify-start gap-2.5 px-3 py-1.5 sm:py-0 rounded-lg sm:rounded-md bg-black/35 border border-white/10 shrink-0 w-full sm:w-auto sm:h-11 whitespace-nowrap"
+    >
+      <div className="flex flex-col leading-tight">
+        <span className="font-mono text-[9.5px] uppercase tracking-[0.06em] text-white/50">
+          Ball Speed
         </span>
         <span
-          className={`font-mono text-[9.5px] sm:text-[9px] ${
-            !enabled ? 'opacity-60' : tactic === 'fast' ? 'text-[#111715]/75' : 'text-amber-300/75'
+          className={`text-xs font-semibold ${
+            tactic === 'fast' ? 'text-[#DCF218]' : 'text-white'
           }`}
         >
-          Higher err<span className="hidden sm:inline"> · Power</span>
+          {tactic === 'fast' ? 'Fast' : 'Slow'}
         </span>
-      </button>
-      <button
-        type="button"
-        disabled={!enabled}
-        {...makeInstantPress(() => setTactic('slow'), enabled)}
-        className={`h-full px-2 sm:px-2.5 rounded-md sm:rounded transition-[colors,transform] duration-75 active:scale-[0.97] touch-manipulation whitespace-nowrap flex flex-col justify-center leading-tight text-center sm:text-left ${
-          !enabled
-            ? tactic === 'slow'
-              ? 'bg-white/10 text-white/40 cursor-not-allowed'
-              : 'text-white/25 cursor-not-allowed'
-            : tactic === 'slow'
-              ? 'bg-white text-[#111715] cursor-pointer'
-              : 'text-white/70 hover:text-white cursor-pointer'
-        }`}
-      >
-        <span className="text-xs font-semibold">
-          Slow <span className="hidden sm:inline">[E]</span>
-        </span>
-        <span
-          className={`font-mono text-[9.5px] sm:text-[9px] ${
-            !enabled ? 'opacity-60' : tactic === 'slow' ? 'text-[#111715]/70' : 'text-white/45'
-          }`}
-        >
-          Lower err<span className="hidden sm:inline"> · Control</span>
-        </span>
-      </button>
+      </div>
+      <span className="font-mono text-[10px] text-white/60">
+        {tactic === 'fast' ? 'Higher err · Power' : 'Lower err · Control'}
+      </span>
     </div>
   );
 
@@ -3978,7 +3955,7 @@ export function MatchView({
                 </div>
               ) : (
                 <div className="hidden sm:block font-mono text-[11px] text-white/45 whitespace-nowrap shrink-0">
-                  {phase === 'POINT_OVER' ? 'Space for next point' : 'Keys 1–3 · Q/E speed'}
+                  {phase === 'POINT_OVER' ? 'Space for next point' : 'Keys 1–3 direction'}
                 </div>
               )}
             </div>
@@ -4006,7 +3983,7 @@ export function MatchView({
           {phase === 'PLAYER_SERVE_CHOOSE' && (
             <div className={thumbPadAlignClass}>
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 sm:gap-2">
-                {renderSpeedToggle(activeGuideTip === null)}
+                {renderComputerSpeedDisplay()}
 
                 <div className="grid grid-cols-3 gap-1.5 sm:gap-2 flex-1">
                   {spatialServeZones.map((zone, idx) => {
@@ -4060,7 +4037,7 @@ export function MatchView({
           {phase === 'PLAYER_DICTATE' && (
             <div className={thumbPadAlignClass}>
               <div className="flex flex-col md:flex-row items-stretch md:items-center gap-1.5 sm:gap-2">
-                {renderSpeedToggle(activeGuideTip === null)}
+                {renderComputerSpeedDisplay()}
 
                 <div className="grid grid-cols-3 gap-1.5 sm:gap-2 flex-1">
                   {dictateDirections.map((dir, idx) => {

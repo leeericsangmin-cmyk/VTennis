@@ -662,6 +662,58 @@ export function generateAIServe(
   };
 }
 
+/**
+ * Computes the probability of an outright service ace when the user's computer is receiving,
+ * scaled distinctly by opponent style of play (e.g. Big-Serve Attacker vs Precision Counterpuncher),
+ * serve placement, speed, 1st/2nd serve attempt, and return positioning.
+ */
+export function getOpponentServeAceChance(
+  opponent: AIOpponentProfile,
+  zone: ServeZone,
+  speedBucket: ShotSpeedBucket,
+  speedMph: number,
+  serveAttempt: 1 | 2,
+  returnPosition: ReturnPosition
+): number {
+  const styleFactor = opponent.aceFactor;
+
+  // Body (middle) serves almost never produce outright aces except rare 135+ mph cannons
+  if (zone === 'middle') {
+    if (serveAttempt === 1 && speedBucket === 'fast' && speedMph >= 135 && styleFactor >= 1.5) {
+      return 0.03;
+    }
+    return 0;
+  }
+
+  // Base corner ace probability for a balanced baseline server (styleFactor = 1.0)
+  let baseChance =
+    speedBucket === 'fast' ? 0.14 : speedBucket === 'medium' ? 0.048 : 0.016;
+
+  // Scale by opponent play style (Big-Serve Attacker ~1.95x, Counterpuncher ~0.28x)
+  let chance = baseChance * styleFactor;
+
+  // Signature serve placement bonus (e.g., Brooks Down the T, lefty Kovac Out Wide)
+  if (opponent.preferredAceZone && zone === opponent.preferredAceZone) {
+    chance *= 1.18;
+  }
+
+  // Extra pace bonus for 130+ mph deliveries
+  if (speedMph >= 130) {
+    chance += (speedMph - 129) * 0.0045;
+  }
+
+  // 2nd serves have far fewer aces across all archetypes
+  if (serveAttempt === 2) {
+    chance *= 0.32;
+  }
+
+  // Return depth adjustment: standing deep covers more court, stepping up risks more aces
+  const depthMult = returnPosition === 'deep' ? 0.72 : returnPosition === 'up' ? 1.25 : 1.0;
+  chance *= depthMult;
+
+  return Math.max(0, Math.min(0.42, chance));
+}
+
 export interface ShotErrorProfile {
   errorChance: number;
   errorPct: number;

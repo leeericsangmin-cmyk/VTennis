@@ -32,6 +32,8 @@ export const AI_OPPONENTS: AIOpponentProfile[] = [
     scoutingSummary:
       'Steps around the backhand early to whip heavy wide diagonals across the court. Favors fast center-line serves on key points before attacking the far corner.',
     avgFirstServeMph: 124,
+    aceFactor: 1.0,
+    preferredAceZone: 'down_the_t',
     serveTendency: {
       down_the_t: 46,
       middle: 22,
@@ -197,6 +199,7 @@ export const AI_OPPONENTS: AIOpponentProfile[] = [
     scoutingSummary:
       'Relies on body serves and relentless diagonal depth across the court to drain pace before redirecting straight up either sideline. Rarely misses unforced.',
     avgFirstServeMph: 114,
+    aceFactor: 0.28,
     serveTendency: {
       down_the_t: 26,
       middle: 44,
@@ -362,6 +365,8 @@ export const AI_OPPONENTS: AIOpponentProfile[] = [
     scoutingSummary:
       'Takes the ball early off the bounce with flat trajectory and minimal margin. Hunts straight sideline winners and curving lefty serves to the outer edge.',
     avgFirstServeMph: 129,
+    aceFactor: 1.48,
+    preferredAceZone: 'out_wide',
     serveTendency: {
       down_the_t: 31,
       middle: 19,
@@ -527,6 +532,8 @@ export const AI_OPPONENTS: AIOpponentProfile[] = [
     scoutingSummary:
       'Builds relentless high-margin topspin rallies with heavy diagonal angles and deep kick serves.',
     avgFirstServeMph: 118,
+    aceFactor: 0.52,
+    preferredAceZone: 'out_wide',
     serveTendency: {
       down_the_t: 22,
       middle: 36,
@@ -692,6 +699,8 @@ export const AI_OPPONENTS: AIOpponentProfile[] = [
     scoutingSummary:
       'Hunts quick points behind booming center-line serves and flat first-ball finishes.',
     avgFirstServeMph: 134,
+    aceFactor: 1.95,
+    preferredAceZone: 'down_the_t',
     serveTendency: {
       down_the_t: 54,
       middle: 18,

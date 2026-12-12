@@ -71,6 +71,8 @@ export interface AIOpponentProfile {
   surfaceNote: string;
   scoutingSummary: string;
   avgFirstServeMph: number;
+  aceFactor: number;
+  preferredAceZone?: ServeZone;
   serveTendency: Record<ServeZone, number>;
   groundstrokeLikelihood: Record<GroundstrokeType, number>;
   directionLikelihood: Record<ShotDirection, number>;
@@ -153,10 +155,15 @@ export interface CourtRenderState {
   bounceMark: { x: number; z: number; ageMs: number } | null;
   aiPos: { x: number; z: number };
   playerPos: { x: number; z: number };
+  aiVel?: { vx: number; vz: number };
+  playerVel?: { vx: number; vz: number };
   playerStrikeX?: number;
   aiSwingProgress: number; // 0..1
   playerSwingProgress: number; // 0..1
   aiTossBall: Vec3 | null;
+  aiServeTossProgress?: number; // 0..1 while tossing serve
+  opponentId?: string;
+  animTimeMs?: number;
   courtSide: CourtSide;
   aiHandedness?: 'Right-handed' | 'Left-handed';
   highlightServeZones?: boolean;

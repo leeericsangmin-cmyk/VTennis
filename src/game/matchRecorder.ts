@@ -372,31 +372,35 @@ export class MatchVideoRecorder {
       ctx.fillRect(innerX, barY, innerW * fillFrac, 4);
 
       if (isPortrait) {
-        // Portrait layout: Speed toggle row on top, 3 direction buttons below
+        // Portrait layout: Read-only computer ball speed strip on top, 3 direction buttons below
         const speedRowY = dockY + 54;
         const speedRowH = 44;
-        const speedW = (innerW - 10) / 2;
 
-        (['fast', 'slow'] as const).forEach((sp, i) => {
-          const sx = innerX + i * (speedW + 10);
-          const isActive = displaySpeed === sp;
-          drawRoundedRect(ctx, sx, speedRowY, speedW, speedRowH, 8);
-          ctx.fillStyle = isActive ? '#DCF218' : '#1E2824';
-          ctx.fill();
-          ctx.strokeStyle = isActive ? '#DCF218' : 'rgba(255,255,255,0.22)';
-          ctx.lineWidth = isActive ? 2 : 1;
-          ctx.stroke();
+        drawRoundedRect(ctx, innerX, speedRowY, innerW, speedRowH, 8);
+        ctx.fillStyle = 'rgba(0,0,0,0.35)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
 
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = isActive ? '#111715' : 'rgba(255,255,255,0.78)';
-          ctx.font = '700 14px Inter, system-ui, -apple-system, sans-serif';
-          ctx.fillText(
-            sp === 'fast' ? 'Fast · Higher Risk' : 'Slow · Safer Control',
-            sx + speedW / 2,
-            speedRowY + speedRowH / 2
-          );
-        });
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = 'rgba(255,255,255,0.55)';
+        ctx.font = '600 12px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillText('BALL SPEED', innerX + 14, speedRowY + speedRowH / 2);
+
+        ctx.fillStyle = displaySpeed === 'fast' ? '#DCF218' : '#FFFFFF';
+        ctx.font = '700 15px Inter, system-ui, -apple-system, sans-serif';
+        ctx.fillText(displaySpeed === 'fast' ? 'Fast' : 'Slow', innerX + 106, speedRowY + speedRowH / 2);
+
+        ctx.textAlign = 'right';
+        ctx.fillStyle = 'rgba(255,255,255,0.65)';
+        ctx.font = '600 12px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillText(
+          displaySpeed === 'fast' ? 'Higher err · Power' : 'Lower err · Control',
+          innerX + innerW - 14,
+          speedRowY + speedRowH / 2
+        );
 
         const btnRowY = dockY + 108;
         const btnH = 66;
@@ -438,35 +442,37 @@ export class MatchVideoRecorder {
           );
         });
       } else {
-        // Landscape layout: Speed toggle on left + 3 direction buttons on right (matching desktop dock!)
+        // Landscape layout: Read-only computer ball speed box on left + 3 direction buttons on right
         const rowY = dockY + 48;
         const rowH = 62;
         const speedBoxW = 240;
         const gap = 12;
 
-        // Speed toggle container
         drawRoundedRect(ctx, innerX, rowY, speedBoxW, rowH, 8);
         ctx.fillStyle = 'rgba(0,0,0,0.35)';
         ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
 
-        const halfSpeedW = (speedBoxW - 12) / 2;
-        (['fast', 'slow'] as const).forEach((sp, i) => {
-          const sx = innerX + 4 + i * (halfSpeedW + 4);
-          const isActive = displaySpeed === sp;
-          drawRoundedRect(ctx, sx, rowY + 4, halfSpeedW, rowH - 8, 6);
-          ctx.fillStyle = isActive ? '#DCF218' : 'transparent';
-          ctx.fill();
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = 'rgba(255,255,255,0.5)';
+        ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillText('BALL SPEED', innerX + 14, rowY + 20);
 
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = isActive ? '#111715' : 'rgba(255,255,255,0.72)';
-          ctx.font = '700 14px Inter, system-ui, -apple-system, sans-serif';
-          ctx.fillText(sp === 'fast' ? 'Fast' : 'Slow', sx + halfSpeedW / 2, rowY + 23);
+        ctx.fillStyle = displaySpeed === 'fast' ? '#DCF218' : '#FFFFFF';
+        ctx.font = '700 16px Inter, system-ui, -apple-system, sans-serif';
+        ctx.fillText(displaySpeed === 'fast' ? 'Fast' : 'Slow', innerX + 14, rowY + 42);
 
-          ctx.fillStyle = isActive ? 'rgba(17,23,21,0.75)' : 'rgba(255,255,255,0.5)';
-          ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
-          ctx.fillText(sp === 'fast' ? 'More power' : 'Lower err', sx + halfSpeedW / 2, rowY + 43);
-        });
+        ctx.textAlign = 'right';
+        ctx.fillStyle = 'rgba(255,255,255,0.62)';
+        ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillText(
+          displaySpeed === 'fast' ? 'Power · Higher err' : 'Control · Lower err',
+          innerX + speedBoxW - 14,
+          rowY + 42
+        );
 
         // 3 Decision Buttons
         const btnsX = innerX + speedBoxW + gap;

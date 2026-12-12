@@ -540,6 +540,29 @@ export function selectPresetOpponentServe(
     candidates.length > 0
       ? candidates
       : PRESET_OPPONENT_SERVES.filter((s) => s.serveAttempt === serveAttempt);
+
+  if (serveAttempt === 1 && pool.length > 1) {
+    // Style-weighted 1st-serve speed selection: big servers attack with fast serves far more often
+    const f = opponent.aceFactor;
+    const speedWeights: Record<ShotSpeedBucket, number> =
+      f >= 1.6
+        ? { fast: 68, medium: 24, slow: 8 }
+        : f >= 1.25
+          ? { fast: 56, medium: 32, slow: 12 }
+          : f >= 0.85
+            ? { fast: 42, medium: 38, slow: 20 }
+            : f >= 0.45
+              ? { fast: 24, medium: 46, slow: 30 }
+              : { fast: 16, medium: 44, slow: 40 };
+
+    const weightedTotal = pool.reduce((sum, s) => sum + speedWeights[s.speedBucket], 0);
+    let roll = Math.random() * weightedTotal;
+    for (const s of pool) {
+      roll -= speedWeights[s.speedBucket];
+      if (roll <= 0) return s;
+    }
+  }
+
   return pool[(moveCursor + Math.floor(Math.random() * pool.length)) % pool.length];
 }
 
