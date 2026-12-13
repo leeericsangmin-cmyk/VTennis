@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { AI_OPPONENTS } from './data/opponents';
+import type { HallwayChampion } from './data/champions';
 import type { AIOpponentProfile } from './types/tennis';
 import { WelcomeView } from './components/WelcomeView';
+import { HallwayView } from './components/HallwayView';
 import { MatchView } from './components/MatchView';
 import { DiscontinuedScreen } from './components/DiscontinuedScreen';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -12,7 +14,7 @@ import {
   type KillSwitchStatus,
 } from './services/killSwitchService';
 
-type AppScreen = 'WELCOME' | 'MATCH';
+type AppScreen = 'WELCOME' | 'HALLWAY' | 'MATCH';
 
 function getInitialKillSwitchStatus(): KillSwitchStatus {
   return isAppLocked() ? 'discontinued' : 'active';
@@ -25,6 +27,7 @@ export default function App() {
   const [screen, setScreen] = useState<AppScreen>('WELCOME');
   const [selectedOpponent, setSelectedOpponent] = useState<AIOpponentProfile>(AI_OPPONENTS[0]);
   const [startWithGuide, setStartWithGuide] = useState(false);
+  const [enteredFromHallway, setEnteredFromHallway] = useState(false);
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -64,6 +67,15 @@ export default function App() {
     };
   }, []);
 
+  const handlePlayFromHallway = (champion: HallwayChampion) => {
+    const matched =
+      AI_OPPONENTS.find((opp) => opp.id === champion.matchedOpponentId) ?? AI_OPPONENTS[0];
+    setSelectedOpponent(matched);
+    setStartWithGuide(false);
+    setEnteredFromHallway(true);
+    setScreen('MATCH');
+  };
+
   if (killSwitchStatus === 'discontinued') {
     return <DiscontinuedScreen />;
   }
@@ -72,14 +84,24 @@ export default function App() {
     <>
       {screen === 'WELCOME' ? (
         <WelcomeView
-          onSelectTennisLover={() => {
-            setStartWithGuide(false);
-            setScreen('MATCH');
-          }}
           onSelectNewcomer={() => {
-            setStartWithGuide(true);
+            setStartWithGuide(false);
+            setEnteredFromHallway(false);
             setScreen('MATCH');
           }}
+          onSelectTennisLover={() => {
+            setScreen('HALLWAY');
+          }}
+          onOpenGuide={() => {
+            setStartWithGuide(true);
+            setEnteredFromHallway(false);
+            setScreen('MATCH');
+          }}
+        />
+      ) : screen === 'HALLWAY' ? (
+        <HallwayView
+          onBack={() => setScreen('WELCOME')}
+          onPlayChampion={handlePlayFromHallway}
         />
       ) : (
         <MatchView
@@ -87,8 +109,9 @@ export default function App() {
           opponents={AI_OPPONENTS}
           onSelectOpponent={setSelectedOpponent}
           initialGuideMode={startWithGuide}
-          backLabel="Home"
-          onBack={() => setScreen('WELCOME')}
+          backLabel={enteredFromHallway ? 'Hallway' : 'Home'}
+          onBack={() => setScreen(enteredFromHallway ? 'HALLWAY' : 'WELCOME')}
+          onOpenHallway={() => setScreen('HALLWAY')}
         />
       )}
       <OfflineIndicator />

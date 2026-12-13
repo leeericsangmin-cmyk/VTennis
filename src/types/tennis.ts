@@ -149,17 +149,77 @@ export interface PlayerStanceDecision {
 
 export type CameraMode = 'follow' | 'first_person' | 'fixed';
 
+export interface CourtZoneLabelInfo {
+  id: ServeZone | ShotDirection;
+  label: string;
+  arrow: string;
+  errorPct: number;
+  isMiddle: boolean;
+  isSafest?: boolean;
+  keyHint: string;
+}
+
+export interface CourtParticle {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  ageMs: number;
+  maxAgeMs: number;
+  size: number;
+  color: string;
+}
+
+export interface HitFlashEffect {
+  x: number;
+  y: number;
+  z: number;
+  ageMs: number;
+  maxAgeMs: number;
+  isPlayer: boolean;
+}
+
+export interface CourtSkidMark {
+  x1: number;
+  z1: number;
+  x2: number;
+  z2: number;
+  ageMs: number;
+  maxAgeMs: number;
+}
+
+export interface SlideState {
+  intensity: number; // 0..1
+  dir: number; // -1 (left) or 1 (right)
+}
+
 export interface CourtRenderState {
   ball: Vec3 | null;
   ballTrail: Vec3[];
+  ballSpeedMph?: number;
   bounceMark: { x: number; z: number; ageMs: number } | null;
+  hitFlash?: HitFlashEffect | null;
+  particles?: CourtParticle[];
+  skidMarks?: CourtSkidMark[];
+  netRippleAgeMs?: number | null;
   aiPos: { x: number; z: number };
   playerPos: { x: number; z: number };
   aiVel?: { vx: number; vz: number };
   playerVel?: { vx: number; vz: number };
+  aiSlide?: SlideState;
+  playerSlide?: SlideState;
+  aiScramble?: number; // 0..1 high-intensity scrambling stretch/sprint
+  playerScramble?: number; // 0..1 high-intensity scrambling stretch/sprint
+  aiStridePhase?: number; // Continuous integrated stride phase (radians)
+  playerStridePhase?: number; // Continuous integrated stride phase (radians)
   playerStrikeX?: number;
   aiSwingProgress: number; // 0..1
   playerSwingProgress: number; // 0..1
+  aiServeJump?: number; // 0..1 jump elevation on serve strike
+  playerSplitStep?: number; // 0..1 subtle split-step hop
+  aiSplitStep?: number; // 0..1 subtle split-step hop
   aiTossBall: Vec3 | null;
   aiServeTossProgress?: number; // 0..1 while tossing serve
   opponentId?: string;
@@ -171,6 +231,7 @@ export interface CourtRenderState {
   activeServeTarget?: ServeZone | null;
   highlightDirection?: ShotDirection | null;
   previewDirections?: ShotDirection[];
+  zoneLabels?: CourtZoneLabelInfo[];
   highlightMode?: 'dictate' | 'anticipate' | 'serve_player' | null;
   serveReturnSide?: CourtSide;
   isDictating?: boolean;
@@ -178,6 +239,10 @@ export interface CourtRenderState {
   followCamera?: boolean;
   cameraMode?: CameraMode;
   cameraLookX?: number;
+  cameraLookY?: number;
+  cameraEyeBobY?: number;
+  cameraRecoilZ?: number;
+  cameraRollRad?: number;
 }
 
 export interface PointLogEntry {

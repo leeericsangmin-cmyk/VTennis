@@ -237,8 +237,9 @@ export class MatchVideoRecorder {
     ctx.textAlign = scoreAlignRight ? 'right' : 'center';
     const oppServeDot = hud.server === 'ai' ? '• ' : '';
     const youServeDot = hud.server === 'player' ? ' •' : '';
-    const sep = hud.isTiebreak ? ' TB ' : '  —  ';
-    const scoreText = `${oppServeDot}${hud.opponentName} ${hud.aiGames} (${hud.aiPoints})${sep}(${hud.playerPoints}) ${hud.playerGames} You${youServeDot}`;
+    const scoreText = hud.isTiebreak
+      ? `${oppServeDot}${hud.opponentName} ${hud.aiPoints}  TB  ${hud.playerPoints} You${youServeDot}`
+      : `${oppServeDot}${hud.opponentName} ${hud.aiGames} (${hud.aiPoints})  —  (${hud.playerPoints}) ${hud.playerGames} You${youServeDot}`;
     ctx.fillStyle = '#F4F6F4';
     ctx.font = `600 ${isPortrait ? 16 : 16}px ui-monospace, SFMono-Regular, Menlo, monospace`;
     ctx.fillText(truncateText(ctx, scoreText, isPortrait ? W * 0.68 : W * 0.5), scoreAnchorX, topCenterY);

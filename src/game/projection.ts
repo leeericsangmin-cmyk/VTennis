@@ -67,7 +67,11 @@ export function createProjector(
   cameraFocus?: { x: number; z: number },
   followCamera = false,
   cameraMode?: CameraMode,
-  cameraLookX = 0
+  cameraLookX = 0,
+  cameraEyeBobY = 0,
+  cameraRecoilZ = 0,
+  cameraLookY = 0.72,
+  cameraRollRad = 0
 ): CourtProjector {
   const safeW = Math.max(1, width);
   const safeH = Math.max(1, height);
@@ -87,23 +91,25 @@ export function createProjector(
   let up: Vec3;
 
   if (isFirstPerson) {
-    // True eye-level first-person perspective anchored directly at the player's court position
+    // True immersive eye-level First-Person player POV: dominates the screen,
+    // smoothly tracks the incoming ball in 3D, with only the player's pro racquet in the foreground.
     const portraitFactor = Math.max(0, Math.min(1, (1.25 - aspect) / 0.65));
     const eyeX = cameraFocus ? Math.max(-6.4, Math.min(6.4, cameraFocus.x)) : 0;
-    const eyeZ = cameraFocus ? Math.max(-14.6, Math.min(-1.7, cameraFocus.z)) : -11.95;
-    const eyeY = 1.72 + portraitFactor * 0.2;
+    const eyeZ = cameraFocus ? Math.max(-14.6, Math.min(-1.8, cameraFocus.z)) : -11.95;
+    const eyeY = Math.max(1.36, 1.68 + portraitFactor * 0.14 + cameraEyeBobY);
 
     effectivePos = {
       x: eyeX,
       y: eyeY,
-      z: eyeZ - 0.32,
+      z: eyeZ - 0.08 - cameraRecoilZ,
     };
 
-    const clampedLookX = Math.max(-3.6, Math.min(3.6, cameraLookX));
+    const clampedLookX = Math.max(-5.2, Math.min(5.2, cameraLookX));
+    const clampedLookY = Math.max(0.2, Math.min(2.65, cameraLookY));
     effectiveLookAt = {
       x: clampedLookX,
-      y: 0.72,
-      z: Math.max(eyeZ + 11.5, 9.8),
+      y: clampedLookY + cameraEyeBobY * 0.28,
+      z: Math.max(eyeZ + 12.2, 10.4),
     };
 
     forward = normalize({
@@ -112,19 +118,39 @@ export function createProjector(
       z: effectiveLookAt.z - effectivePos.z,
     });
     const worldUp: Vec3 = { x: 0, y: 1, z: 0 };
-    right = normalize(cross(worldUp, forward));
-    up = cross(forward, right);
+    const baseRight = normalize(cross(worldUp, forward));
+    const baseUp = cross(forward, baseRight);
 
-    // Wide human peripheral field of view (gently expanded on narrow portrait screens so sidelines stay clear)
-    const fovDeg = 58 + portraitFactor * 14;
+    // Gentle smooth athletic bank/roll when sliding wide
+    const clampedRoll = Math.max(-0.055, Math.min(0.055, cameraRollRad));
+    if (Math.abs(clampedRoll) > 1e-4) {
+      const cosR = Math.cos(clampedRoll);
+      const sinR = Math.sin(clampedRoll);
+      right = {
+        x: baseRight.x * cosR + baseUp.x * sinR,
+        y: baseRight.y * cosR + baseUp.y * sinR,
+        z: baseRight.z * cosR + baseUp.z * sinR,
+      };
+      up = {
+        x: baseUp.x * cosR - baseRight.x * sinR,
+        y: baseUp.y * cosR - baseRight.y * sinR,
+        z: baseUp.z * cosR - baseRight.z * sinR,
+      };
+    } else {
+      right = baseRight;
+      up = baseUp;
+    }
+
+    // Wide athletic field of view (gently expanded on narrow portrait screens so sidelines stay clear)
+    const fovDeg = 54 + portraitFactor * 14;
     const fovRad = (fovDeg * Math.PI) / 180;
     const verticalFocalLength = (safeH * 0.5) / Math.tan(fovRad * 0.5);
 
     // Ensure far court width stays comfortably framed on narrow portrait devices
-    const netRefDist = Math.max(7.2, -effectivePos.z);
-    const horizontalCapFocal = (safeW * 0.47 * netRefDist) / 5.75;
+    const netRefDist = Math.max(6.2, -effectivePos.z);
+    const horizontalCapFocal = (safeW * 0.48 * netRefDist) / 5.75;
     focalLength = Math.min(verticalFocalLength, horizontalCapFocal);
-    cy = safeH * 0.47;
+    cy = safeH * 0.45;
   } else {
     // Gently adjust elevation on narrower viewports while keeping the court large and centered
     const portraitFactor = Math.max(0, Math.min(1, (1.35 - aspect) / 0.65));
@@ -373,9 +399,10 @@ export function computeShotPhysics(
   const postBounceSpeedMps = postBounceSpeedMph * MPH_TO_MPS;
   const postTimeSec = postDist / postBounceSpeedMps;
 
-  const MATCH_PACE_SCALE = 0.78;
-  const bounceTimeMs = Math.max(140, Math.round(preTimeSec * 1000 * MATCH_PACE_SCALE));
-  const postBounceTimeMs = Math.max(60, Math.round(postTimeSec * 1000 * MATCH_PACE_SCALE));
+  // Fast, electric pro match ball pace so you genuinely feel the speed of every serve and drive
+  const MATCH_PACE_SCALE = 0.45;
+  const bounceTimeMs = Math.max(82, Math.round(preTimeSec * 1000 * MATCH_PACE_SCALE));
+  const postBounceTimeMs = Math.max(36, Math.round(postTimeSec * 1000 * MATCH_PACE_SCALE));
   const durationMs = bounceTimeMs + postBounceTimeMs;
 
   // Physical peak height clearing the 0.914m net cleanly

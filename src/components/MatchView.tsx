@@ -13,6 +13,7 @@ import {
   Download,
   Eye,
   Focus,
+  MoreHorizontal,
   RotateCcw,
   Share2,
   Square,
@@ -26,7 +27,12 @@ import type {
   ActiveBallFlight,
   AIOpponentProfile,
   CameraMode,
+  CourtParticle,
+  CourtRenderState,
   CourtSide,
+  CourtSkidMark,
+  CourtZoneLabelInfo,
+  HitFlashEffect,
   MatchPhase,
   MatchScore,
   PlayerStanceDecision,
@@ -39,7 +45,12 @@ import type {
   TacticStyle,
   Vec3,
 } from '../types/tennis';
-import { prepareHDCanvas, renderCourtFrame } from '../game/courtRenderer';
+import {
+  computeInteractiveCourtZones,
+  hitTestInteractiveCourtZone,
+  prepareHDCanvas,
+  renderCourtFrame,
+} from '../game/courtRenderer';
 import { sampleBallFlight } from '../game/projection';
 import { soundEngine } from '../game/sound';
 import {
@@ -91,15 +102,16 @@ interface MatchViewProps {
   initialGuideMode?: boolean;
   backLabel?: string;
   onBack: () => void;
+  onOpenHallway?: () => void;
 }
 
 const DECISION_WINDOW_MS = 8000;
-const TOSS_DURATION_MS = 360;
-const READY_DURATION_MS = 200;
-const SECOND_SERVE_DELAY_MS = 1350;
-const THUMB_ALIGN_STORAGE_KEY = 'vtennis_thumb_align';
+const TOSS_DURATION_MS = 270;
+const READY_DURATION_MS = 135;
+const SECOND_SERVE_DELAY_MS = 900;
 const CAMERA_MODE_STORAGE_KEY = 'vtennis_camera_mode_v2';
-type ThumbAlign = 'left' | 'center' | 'right';
+const MAX_COURT_PARTICLES = 22;
+const MAX_SKID_MARKS = 6;
 type VolleyWinPattern = 'too_far' | 'drop_volley' | 'lob_smash' | 'counter_pass_far';
 type GuideTipId = 'auto_play' | 'dictate_decision';
 
@@ -115,15 +127,15 @@ const GUIDE_TIPS: Record<
 > = {
   auto_play: {
     stepLabel: 'Guide · Automatic Play',
-    title: 'Computer Plays & Reacts Automatically',
-    body: 'Between your key shot moments, the computer automatically reacts to opponent serves and groundstrokes and plays rally shots for you at realistic match pace. Watch court positioning until your next dictation moment pauses play.',
+    title: 'Computer Moves & Rallies Automatically',
+    body: 'Between your shot dictation moments, both characters sprint, slide, scramble, and rally automatically at full match speed.',
     ctaLabel: 'Got it — Continue',
   },
   dictate_decision: {
-    stepLabel: 'Guide · Dictating Your Shot',
-    title: 'Aim with Direction Lines & Error %',
-    body: 'When play pauses for you to dictate a serve, return, rally shot, or volley, target lines and error % appear on court. The computer automatically chooses the ball speed (Fast or Slow) and displays it next to your shot options — just pick your direction before time runs out, otherwise a random direction is played.',
-    ctaLabel: 'Got it — Hit Your Shot',
+    stepLabel: 'Guide · Tap Highlighted Court Sections',
+    title: 'Tap Directly on Highlighted Court Sections',
+    body: 'When play pauses to dictate a serve, return, groundstroke, or volley, tap any highlighted court section. The brightest glowing lime section marks the lowest-error option. Ball speed is chosen automatically.',
+    ctaLabel: 'Got it — Tap a Court Section',
   },
 };
 
@@ -165,15 +177,6 @@ function pickVolleyWinPattern(
   return r < (isSlow ? 0.56 : 0.34) ? 'drop_volley' : 'too_far';
 }
 
-function readSavedThumbAlign(): ThumbAlign {
-  try {
-    const raw = window.localStorage.getItem(THUMB_ALIGN_STORAGE_KEY);
-    if (raw === 'left' || raw === 'center' || raw === 'right') return raw;
-  } catch {
-    // Ignore storage access failures
-  }
-  return 'right';
-}
 
 function readSavedCameraMode(): CameraMode {
   try {
@@ -261,7 +264,7 @@ function stepPlayerMovement(
     return;
   }
 
-  const desiredSpeed = Math.min(maxSpeedMps, dist * 6.5);
+  const desiredSpeed = Math.min(maxSpeedMps, dist * 7.8);
   const desiredVx = (dx / dist) * desiredSpeed;
   const desiredVz = (dz / dist) * desiredSpeed;
 
@@ -307,15 +310,16 @@ interface MatchTelemetry {
   rallyShots: number;
 }
 
-function createInitialScore(): MatchScore {
+function createInitialScore(firstServer: 'ai' | 'player' = 'ai'): MatchScore {
   return {
     playerGames: 0,
     aiGames: 0,
     playerPoints: 0,
     aiPoints: 0,
-    server: 'ai',
-    gamesToWin: 6,
-    isTiebreak: false,
+    server: firstServer,
+    gamesToWin: 1,
+    isTiebreak: true,
+    tiebreakFirstServer: firstServer,
   };
 }
 
@@ -326,6 +330,7 @@ export function MatchView({
   initialGuideMode = false,
   backLabel = 'Home',
   onBack,
+  onOpenHallway,
 }: MatchViewProps) {
   const [score, setScore] = useState<MatchScore>(createInitialScore);
   const [phase, setPhase] = useState<MatchPhase>('POINT_CONFIRM');
@@ -335,7 +340,7 @@ export function MatchView({
   const [dictateShotKind, setDictateShotKind] = useState<'return' | 'groundstroke' | 'volley'>('groundstroke');
   const [muted, setMuted] = useState(false);
   const [cameraMode, setCameraMode] = useState<CameraMode>(() => readSavedCameraMode());
-  const [thumbAlign, setThumbAlign] = useState<ThumbAlign>(() => readSavedThumbAlign());
+  const [showCompactMenu, setShowCompactMenu] = useState(false);
   const [showOpponentPicker, setShowOpponentPicker] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
@@ -345,24 +350,15 @@ export function MatchView({
   const [recordingError, setRecordingError] = useState<string | null>(null);
   const [guideMode, setGuideMode] = useState<boolean>(initialGuideMode);
   const [activeGuideTip, setActiveGuideTip] = useState<GuideTipId | null>(null);
-
-  const handleSelectThumbAlign = useCallback((align: ThumbAlign) => {
-    setThumbAlign(align);
-    try {
-      window.localStorage.setItem(THUMB_ALIGN_STORAGE_KEY, align);
-    } catch {
-      // Ignore storage write failures
-    }
-  }, []);
+  const [canvasCursorPointer, setCanvasCursorPointer] = useState(false);
 
   const [countdownMs, setCountdownMs] = useState(0);
   const [countdownTotalMs, setCountdownTotalMs] = useState(DECISION_WINDOW_MS);
-  const [incomingSpeedMph, setIncomingSpeedMph] = useState<number | null>(null);
   const [dictationStance, setDictationStance] = useState<PlayerStanceDecision | null>(null);
 
-  const [statusHeadline, setStatusHeadline] = useState('Start match — computer plays & reacts automatically between your shot decisions');
-  const [lastShotReadout, setLastShotReadout] = useState<string>(`Game 1 · ${opponent.name} serves first`);
-  const [reactionFeedback, setReactionFeedback] = useState<{
+  const [, setStatusHeadline] = useState('Start tiebreaker');
+  const [lastShotReadout, setLastShotReadout] = useState<string>(`Tiebreaker · ${opponent.name} serves first`);
+  const [, setReactionFeedback] = useState<{
     text: string;
     tone: 'positive' | 'negative' | 'neutral';
   } | null>(null);
@@ -408,6 +404,8 @@ export function MatchView({
     z: cameraMode === 'first_person' ? RETURN_Z_STANDARD : 0,
   });
   const cameraLookXRef = useRef(0);
+  const cameraLookYRef = useRef(0.72);
+  const cameraRollRef = useRef(0);
   const aiTossElapsedRef = useRef(0);
   const readyElapsedRef = useRef(0);
 
@@ -415,6 +413,38 @@ export function MatchView({
   const ballPosRef = useRef<Vec3 | null>(null);
   const ballTrailRef = useRef<Vec3[]>([]);
   const bounceMarkRef = useRef<{ x: number; z: number; ageMs: number } | null>(null);
+
+  // Crash-safe vector animation effect refs (60fps, capped particles/skids, zero shadowBlur)
+  const hitFlashRef = useRef<HitFlashEffect | null>(null);
+  const particlesRef = useRef<CourtParticle[]>([]);
+  const skidMarksRef = useRef<CourtSkidMark[]>([]);
+  const playerSlideRef = useRef<{ intensity: number; dir: number; dustCooldownMs: number }>({
+    intensity: 0,
+    dir: 0,
+    dustCooldownMs: 0,
+  });
+  const aiSlideRef = useRef<{ intensity: number; dir: number; dustCooldownMs: number }>({
+    intensity: 0,
+    dir: 0,
+    dustCooldownMs: 0,
+  });
+  const playerScrambleRef = useRef(0);
+  const aiScrambleRef = useRef(0);
+  const playerStridePhaseRef = useRef(0);
+  const aiStridePhaseRef = useRef(1.8);
+  const cameraEyeBobYRef = useRef(0);
+  const netRippleAgeRef = useRef<number | null>(null);
+  const aiServeJumpRef = useRef(0);
+  const playerSplitStepRef = useRef(0);
+  const aiSplitStepRef = useRef(0);
+  const cameraRecoilRef = useRef(0);
+  const lastRenderStateRef = useRef<CourtRenderState | null>(null);
+  const lastRecordFrameMsRef = useRef(0);
+  const prefersReducedMotionRef = useRef(
+    typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
 
   const pendingServeRef = useRef<PendingAIServe | null>(null);
   const pendingPostFlightRef = useRef<(() => void) | null>(null);
@@ -433,6 +463,111 @@ export function MatchView({
   } | null>(null);
   const previewDirectionsRef = useRef<ShotDirection[]>([]);
   const dictationStanceRef = useRef<PlayerStanceDecision | null>(null);
+
+  const spawnHitEffects = useCallback((pos: Vec3, isPlayer: boolean, isServe = false) => {
+    hitFlashRef.current = {
+      x: pos.x,
+      y: pos.y,
+      z: pos.z,
+      ageMs: 0,
+      maxAgeMs: isServe ? 240 : 195,
+      isPlayer,
+    };
+    if (isPlayer) {
+      cameraRecoilRef.current = isServe ? 1.0 : 0.72;
+      aiSplitStepRef.current = 0.85;
+    } else {
+      playerSplitStepRef.current = 0.85;
+      if (isServe) {
+        aiServeJumpRef.current = 1.0;
+      }
+    }
+    if (!prefersReducedMotionRef.current) {
+      const next = particlesRef.current;
+      const color = isPlayer ? '#DCF218' : '#FFFFFF';
+      for (let i = 0; i < 4; i += 1) {
+        const angle = (Math.PI * 2 * i) / 4 + Math.random() * 0.6;
+        const speed = 1.4 + Math.random() * 1.9;
+        next.push({
+          x: pos.x,
+          y: pos.y,
+          z: pos.z,
+          vx: Math.cos(angle) * speed,
+          vy: 0.8 + Math.random() * 1.4,
+          vz: Math.sin(angle) * speed,
+          ageMs: 0,
+          maxAgeMs: 260 + Math.random() * 140,
+          size: 1.8 + Math.random() * 1.3,
+          color,
+        });
+      }
+      if (next.length > MAX_COURT_PARTICLES) {
+        next.splice(0, next.length - MAX_COURT_PARTICLES);
+      }
+    }
+  }, []);
+
+  const spawnBounceDust = useCallback((x: number, z: number, speedMph: number) => {
+    if (prefersReducedMotionRef.current) return;
+    const next = particlesRef.current;
+    const boost = Math.min(1.5, Math.max(0.75, speedMph / 85));
+    for (let i = 0; i < 5; i += 1) {
+      const angle = (Math.PI * 2 * i) / 5 + Math.random() * 0.5;
+      const spd = (0.85 + Math.random() * 1.35) * boost;
+      next.push({
+        x,
+        y: 0.04,
+        z,
+        vx: Math.cos(angle) * spd,
+        vy: (1.05 + Math.random() * 1.15) * boost,
+        vz: Math.sin(angle) * spd,
+        ageMs: 0,
+        maxAgeMs: 320 + Math.random() * 160,
+        size: 1.7 + Math.random() * 1.5,
+        color: i % 2 === 0 ? 'rgba(232,240,235,0.92)' : 'rgba(220,242,24,0.85)',
+      });
+    }
+    if (next.length > MAX_COURT_PARTICLES) {
+      next.splice(0, next.length - MAX_COURT_PARTICLES);
+    }
+  }, []);
+
+  const spawnSlideEffects = useCallback((x: number, z: number, slideDir: number) => {
+    const dir = slideDir >= 0 ? 1 : -1;
+    // Short, crisp hard-court shoe scuff mark (fades cleanly without lagging behind)
+    const skids = skidMarksRef.current;
+    skids.push({
+      x1: x - dir * 0.18,
+      z1: z - 0.02,
+      x2: x + dir * 0.1,
+      z2: z + 0.02,
+      ageMs: 0,
+      maxAgeMs: 900,
+    });
+    if (skids.length > MAX_SKID_MARKS) {
+      skids.splice(0, skids.length - MAX_SKID_MARKS);
+    }
+
+    if (prefersReducedMotionRef.current) return;
+    const next = particlesRef.current;
+    for (let i = 0; i < 2; i += 1) {
+      next.push({
+        x: x + dir * (0.08 + Math.random() * 0.1),
+        y: 0.04,
+        z: z + (Math.random() - 0.5) * 0.12,
+        vx: -dir * (1.0 + Math.random() * 1.1),
+        vy: 0.65 + Math.random() * 0.7,
+        vz: (Math.random() - 0.5) * 0.7,
+        ageMs: 0,
+        maxAgeMs: 210 + Math.random() * 90,
+        size: 1.5 + Math.random() * 1.1,
+        color: i === 0 ? 'rgba(228,242,236,0.78)' : 'rgba(196,218,210,0.62)',
+      });
+    }
+    if (next.length > MAX_COURT_PARTICLES) {
+      next.splice(0, next.length - MAX_COURT_PARTICLES);
+    }
+  }, []);
 
   const guideModeRef = useRef<boolean>(initialGuideMode);
   const shownGuideTipsRef = useRef<Set<GuideTipId>>(new Set());
@@ -935,6 +1070,8 @@ export function MatchView({
   const concludePoint = useCallback(
     (winner: 'player' | 'ai', title: string, detail: string) => {
       clearSecondServeTimeout();
+      playerScrambleRef.current = 0;
+      aiScrambleRef.current = 0;
       flightRef.current = null;
       pendingPostFlightRef.current = null;
       flightResolveMetaRef.current = null;
@@ -949,7 +1086,6 @@ export function MatchView({
       netExchangeCountRef.current = 0;
       lastShotWasPassingAttemptRef.current = false;
       setDictationStance(null);
-      setIncomingSpeedMph(null);
 
       if (!userChoiceThisPointRef.current) {
         pointsWithoutChoiceRef.current += 1;
@@ -964,17 +1100,11 @@ export function MatchView({
 
       const suffix = result.matchEnded
         ? winner === 'player'
-          ? ' · Set to You'
-          : ` · Set to ${opponent.name}`
-        : result.gameEnded
-          ? result.nextScore.isTiebreak
-            ? ' · Tiebreak at 6–6'
-            : winner === 'player'
-              ? ' · Game to You'
-              : ` · Game to ${opponent.name}`
-          : wasTiebreak
-            ? ` · Tiebreak ${result.nextScore.playerPoints}–${result.nextScore.aiPoints}`
-            : '';
+          ? ` · Tiebreak to You (${result.nextScore.playerPoints}–${result.nextScore.aiPoints})`
+          : ` · Tiebreak to ${opponent.name} (${result.nextScore.playerPoints}–${result.nextScore.aiPoints})`
+        : wasTiebreak
+          ? ` · Tiebreak ${result.nextScore.playerPoints}–${result.nextScore.aiPoints}`
+          : '';
 
       setPointBanner({
         winner,
@@ -986,8 +1116,8 @@ export function MatchView({
         setMatchWinner(result.matchWinner);
         setStatusHeadline(
           result.matchWinner === 'player'
-            ? 'Set Complete — You Win'
-            : `Set Complete — ${opponent.name} Wins`
+            ? 'Tiebreak Complete — You Win'
+            : `Tiebreak Complete — ${opponent.name} Wins`
         );
         setPhaseSafe('MATCH_OVER');
       } else {
@@ -1029,7 +1159,6 @@ export function MatchView({
       const pass = generatePassingShotWinnerFlight(actor, fromPos, netDefenderX, preferredSideSign);
       const passDesc = `${detailPrefix ? `${detailPrefix} · ` : ''}Passing Shot ${pass.openSideLabel} · ${pass.flight.speedMph} mph`;
 
-      setIncomingSpeedMph(null);
       if (isPlayerPass) {
         playerSwingRef.current = 1;
         playerTargetPosRef.current = { x: (Math.random() - 0.5) * 1.8, z: -11.4 };
@@ -1048,6 +1177,7 @@ export function MatchView({
         setStatusHeadline(`${opponent.name} rips a passing shot past the net!`);
       }
 
+      spawnHitEffects(pass.flight.start, isPlayerPass, false);
       soundEngine.playHit('aggressive');
       ballTrailRef.current = [];
       bounceMarkRef.current = null;
@@ -1071,7 +1201,7 @@ export function MatchView({
       };
       setPhaseSafe('BALL_IN_FLIGHT');
     },
-    [concludePoint, opponent.name, setPhaseSafe]
+    [concludePoint, opponent.name, setPhaseSafe, spawnHitEffects]
   );
 
   // Totally automatic occasional Lob in response to a Volley (zero user input, minimal success rate for both sides)
@@ -1085,7 +1215,6 @@ export function MatchView({
       const lob = generateAutomaticLob(actor, fromPos, netPlayerX, forceShortSmash);
       const lobDesc = `Automatic Lob · ${lob.outcome.speedMph} mph`;
 
-      setIncomingSpeedMph(null);
       if (isPlayerLob) {
         playerSwingRef.current = 1;
         playerTargetPosRef.current = { x: (Math.random() - 0.5) * 2.0, z: -11.4 };
@@ -1094,6 +1223,7 @@ export function MatchView({
         aiTargetPosRef.current = { x: (Math.random() - 0.5) * 2.0, z: 11.4 };
       }
 
+      spawnHitEffects(lob.flight.start, isPlayerLob, false);
       soundEngine.playHit('defensive');
       ballTrailRef.current = [];
       bounceMarkRef.current = null;
@@ -1190,6 +1320,7 @@ export function MatchView({
             setLastShotReadout(`${opponent.name} · Overhead Smash (${smash.flight.speedMph} mph)`);
             setStatusHeadline(`Lob fell short — ${opponent.name} crushes the Overhead Smash!`);
           }
+          spawnHitEffects(smash.flight.start, smashActor === 'player', true);
           soundEngine.playHit('aggressive');
           ballTrailRef.current = [];
           bounceMarkRef.current = null;
@@ -1240,7 +1371,7 @@ export function MatchView({
 
       setPhaseSafe('BALL_IN_FLIGHT');
     },
-    [concludePoint, opponent.name, setPhaseSafe]
+    [concludePoint, opponent.name, setPhaseSafe, spawnHitEffects]
   );
 
   const executeAutoPlayerShot = useCallback(
@@ -1337,8 +1468,6 @@ export function MatchView({
       const resolvedAsWinner =
         isDirectVolleyWinner || (!isVolley && auto.outcome.isWinner);
 
-      setIncomingSpeedMph(null);
-
       // If approaching off a short service-box/service-line groundstroke, follow it straight up to the net!
       if (playerApproachingNetRef.current) {
         playerApproachingNetRef.current = false;
@@ -1384,6 +1513,7 @@ export function MatchView({
       }
 
       playerSwingRef.current = 1;
+      spawnHitEffects(activeFlight.start, true, false);
       soundEngine.playHit(
         isDropVolleyWinner
           ? 'defensive'
@@ -1501,7 +1631,15 @@ export function MatchView({
       };
       setPhaseSafe('BALL_IN_FLIGHT');
     },
-    [concludePoint, consumePresetMoveId, launchAutomaticLob, launchPassingShotWinner, opponent.name, setPhaseSafe]
+    [
+      concludePoint,
+      consumePresetMoveId,
+      launchAutomaticLob,
+      launchPassingShotWinner,
+      opponent.name,
+      setPhaseSafe,
+      spawnHitEffects,
+    ]
   );
 
   useEffect(() => {
@@ -1661,6 +1799,7 @@ export function MatchView({
 
       // Execute opponent's pre-set groundstroke/volley live cleanly from arrived contact position
       aiSwingRef.current = 1;
+      spawnHitEffects(activeFlight.start, false, false);
       soundEngine.playHit(
         isDropVolleyWinner
           ? 'defensive'
@@ -1683,7 +1822,6 @@ export function MatchView({
         playerApproachingNetRef.current = true;
       }
 
-      setIncomingSpeedMph(activeFlight.speedMph);
       setLastShotReadout(
         `${opponent.name} · ${isDropVolleyWinner ? 'Drop Volley' : generated.presetName} · ${outcomeDesc}`
       );
@@ -1748,7 +1886,6 @@ export function MatchView({
       };
 
       pendingPostFlightRef.current = () => {
-        setIncomingSpeedMph(null);
         if (generated.outcome.isError) {
           concludePoint(
             'player',
@@ -1861,6 +1998,7 @@ export function MatchView({
       openDictationChoice,
       opponent,
       setPhaseSafe,
+      spawnHitEffects,
     ]
   );
 
@@ -1902,6 +2040,7 @@ export function MatchView({
 
       setHoverServeZone(null);
       playerSwingRef.current = 1;
+      spawnHitEffects(flight.start, true, true);
       soundEngine.playHit('serve');
       ballTrailRef.current = [];
       bounceMarkRef.current = null;
@@ -2042,13 +2181,18 @@ export function MatchView({
 
       setPhaseSafe('BALL_IN_FLIGHT');
     },
-    [clearSecondServeTimeout, concludePoint, launchAIShot, opponent.name, setPhaseSafe]
+    [clearSecondServeTimeout, concludePoint, launchAIShot, opponent.name, setPhaseSafe, spawnHitEffects]
   );
 
   // Launches the active point cleanly (mostly pre-set auto-play; occasionally pauses for User Serve or User Serve-Return)
   const beginActivePoint = useCallback(
     (isSecondServe = false) => {
       clearSecondServeTimeout();
+      playerScrambleRef.current = 0;
+      aiScrambleRef.current = 0;
+      hitFlashRef.current = null;
+      particlesRef.current = [];
+      netRippleAgeRef.current = null;
       const currentScore = scoreRef.current;
       const side: CourtSide = getCourtSideForScore(currentScore);
 
@@ -2080,7 +2224,6 @@ export function MatchView({
       lastShotWasPassingAttemptRef.current = false;
 
       setDictationStance(null);
-      setIncomingSpeedMph(null);
       setPointBanner(null);
       if (!isSecondServe) setReactionFeedback(null);
       setHoverDirection(null);
@@ -2139,7 +2282,7 @@ export function MatchView({
           setStatusHeadline(
             `Your Serve Moment · ${side === 'deuce' ? 'Deuce Court' : 'Ad Court'} — choose direction`
           );
-          setLastShotReadout('Dictate your serve — check computer ball speed & error %');
+          setLastShotReadout('Dictate your serve');
           setPhaseSafe('PLAYER_SERVE_CHOOSE');
         } else {
           // Execute a pre-set auto-serve for the user's character
@@ -2154,6 +2297,11 @@ export function MatchView({
   // Prepares the initial match start screen (only shown at 0-0 start of match)
   const prepareMatchStartScreen = useCallback(() => {
     clearSecondServeTimeout();
+    playerScrambleRef.current = 0;
+    aiScrambleRef.current = 0;
+    hitFlashRef.current = null;
+    particlesRef.current = [];
+    netRippleAgeRef.current = null;
     const currentScore = scoreRef.current;
     const side: CourtSide = getCourtSideForScore(currentScore);
     const aiX = side === 'deuce' ? -1.05 : 1.05;
@@ -2191,15 +2339,14 @@ export function MatchView({
     setServeAttempt(1);
     serveAttemptRef.current = 1;
     setDictationStance(null);
-    setIncomingSpeedMph(null);
     setPointBanner(null);
     setReactionFeedback(null);
     setHoverDirection(null);
     setHoverServeZone(null);
     setCountdownMs(0);
 
-    setStatusHeadline('Ready to begin set — rallies play automatically between your key moments');
-    setLastShotReadout(`vs ${opponent.name} · 1 Set (Tiebreak at 6–6)`);
+    setStatusHeadline('Ready to begin tiebreaker — first to 7, win by 2');
+    setLastShotReadout(`vs ${opponent.name} · Tiebreaker (First to 7, Win by 2)`);
     setPhaseSafe('POINT_CONFIRM');
   }, [clearSecondServeTimeout, opponent.name, setPhaseSafe]);
 
@@ -2509,6 +2656,7 @@ export function MatchView({
       setDictationStance(null);
       setTelemetry((prev) => ({ ...prev, rallyShots: prev.rallyShots + 1 }));
       playerSwingRef.current = 1;
+      spawnHitEffects(activeFlight.start, true, false);
       soundEngine.playHit(
         isDropVolleyWinner ? 'defensive' : activeTactic === 'fast' || isDirectVolleyWinner ? 'aggressive' : 'normal'
       );
@@ -2648,7 +2796,15 @@ export function MatchView({
 
       setPhaseSafe('BALL_IN_FLIGHT');
     },
-    [concludePoint, launchAIShot, launchAutomaticLob, launchPassingShotWinner, opponent.name, setPhaseSafe]
+    [
+      concludePoint,
+      launchAIShot,
+      launchAutomaticLob,
+      launchPassingShotWinner,
+      opponent.name,
+      setPhaseSafe,
+      spawnHitEffects,
+    ]
   );
 
   // 2. User chooses serve speed & direction when dictating a serve
@@ -2772,19 +2928,14 @@ export function MatchView({
     showShareModal,
   ]);
 
-  // Master Ultra-HD 30fps Game & Physics Loop
+  // Master Native-VSync Game & Physics Loop (video capture throttled to 30fps for crash safety)
   useEffect(() => {
     let rafId = 0;
     let lastTime = performance.now();
-    const TARGET_FRAME_MS = 1000 / 30;
 
     const loop = (now: number) => {
       const elapsed = now - lastTime;
-      if (elapsed < TARGET_FRAME_MS - 1) {
-        rafId = requestAnimationFrame(loop);
-        return;
-      }
-      const dt = Math.min(65, elapsed);
+      const dt = Math.min(34, Math.max(0.5, elapsed));
       lastTime = now;
 
       const curPhase = phaseRef.current;
@@ -2804,37 +2955,37 @@ export function MatchView({
         const resolveMeta = flightResolveMetaRef.current;
         const activeFl = flightRef.current;
 
-        // Snappy, time-synchronized sprint speeds matching the brisker realistic match pace
-        let aiMaxSpeedMps = isActiveSprint ? (aiAtNetRef.current ? 9.2 : 7.4) : 5.4;
-        let aiAccelMps2 = isActiveSprint ? (aiAtNetRef.current ? 38 : 30) : 22;
-        let playerMaxSpeedMps = isActiveSprint ? (playerAtNetRef.current ? 9.2 : 7.4) : 5.4;
-        let playerAccelMps2 = isActiveSprint ? (playerAtNetRef.current ? 38 : 30) : 22;
+        // Snappy, electric pro court speeds synchronized with faster ball pace
+        let aiMaxSpeedMps = isActiveSprint ? (aiAtNetRef.current ? 15.2 : 13.8) : 9.6;
+        let aiAccelMps2 = isActiveSprint ? (aiAtNetRef.current ? 82 : 70) : 48;
+        let playerMaxSpeedMps = isActiveSprint ? (playerAtNetRef.current ? 15.2 : 13.8) : 9.6;
+        let playerAccelMps2 = isActiveSprint ? (playerAtNetRef.current ? 82 : 70) : 48;
 
         if (curPhase === 'BALL_IN_FLIGHT' && activeFl) {
-          const remainingSec = Math.max(0.07, (activeFl.durationMs - activeFl.elapsedMs) / 1000);
+          const remainingSec = Math.max(0.05, (activeFl.durationMs - activeFl.elapsedMs) / 1000);
           if (activeFl.actor === 'player') {
             if (resolveMeta?.isWinner || resolveMeta?.aiCouldNotReach) {
-              aiMaxSpeedMps = 6.0;
-              aiAccelMps2 = 22;
+              aiMaxSpeedMps = 9.2;
+              aiAccelMps2 = 40;
             } else if (resolveMeta?.waitForAI) {
               const distToAI = Math.hypot(
                 aiTargetPosRef.current.x - aiPosRef.current.x,
                 aiTargetPosRef.current.z - aiPosRef.current.z
               );
-              aiMaxSpeedMps = Math.max(8.0, Math.min(15.5, (distToAI / remainingSec) * 1.24));
-              aiAccelMps2 = 52;
+              aiMaxSpeedMps = Math.max(13.4, Math.min(23.5, (distToAI / remainingSec) * 1.38));
+              aiAccelMps2 = 96;
             }
           } else if (activeFl.actor === 'ai') {
             if (resolveMeta?.isWinner || resolveMeta?.playerCouldNotReach) {
-              playerMaxSpeedMps = 6.0;
-              playerAccelMps2 = 22;
+              playerMaxSpeedMps = 9.2;
+              playerAccelMps2 = 40;
             } else if (resolveMeta?.waitForPlayer) {
               const distToPlayer = Math.hypot(
                 playerTargetPosRef.current.x - playerPosRef.current.x,
                 playerTargetPosRef.current.z - playerPosRef.current.z
               );
-              playerMaxSpeedMps = Math.max(8.0, Math.min(15.5, (distToPlayer / remainingSec) * 1.24));
-              playerAccelMps2 = 52;
+              playerMaxSpeedMps = Math.max(13.4, Math.min(23.5, (distToPlayer / remainingSec) * 1.38));
+              playerAccelMps2 = 96;
             }
           }
         }
@@ -2842,6 +2993,7 @@ export function MatchView({
         const freezeAI = curPhase === 'BALL_IN_FLIGHT' && resolveMeta?.freezeDefender === 'ai';
         const freezePlayer = curPhase === 'BALL_IN_FLIGHT' && resolveMeta?.freezeDefender === 'player';
 
+        const prevAiVx = aiVelRef.current.vx;
         if (freezeAI) {
           aiVelRef.current = { vx: 0, vz: 0 };
         } else {
@@ -2855,6 +3007,7 @@ export function MatchView({
           );
         }
 
+        const prevPlayerVx = playerVelRef.current.vx;
         if (freezePlayer) {
           playerVelRef.current = { vx: 0, vz: 0 };
         } else {
@@ -2868,15 +3021,179 @@ export function MatchView({
           );
         }
 
+        // Crisp, zero-lag hard-court sliding physics (fast clean recovery once braking ends)
+        const updateSlideState = (
+          slideObj: { intensity: number; dir: number; dustCooldownMs: number },
+          pos: { x: number; z: number },
+          target: { x: number; z: number },
+          vel: { vx: number; vz: number },
+          prevVx: number
+        ) => {
+          slideObj.dustCooldownMs = Math.max(0, slideObj.dustCooldownMs - dt);
+          const distToTarget = Math.hypot(target.x - pos.x, target.z - pos.z);
+          const speedX = Math.abs(prevVx);
+          const curSpeedX = Math.abs(vel.vx);
+          const brakingWide =
+            isActiveSprint &&
+            speedX > 4.2 &&
+            curSpeedX > 2.2 &&
+            Math.abs(target.x) > 1.75 &&
+            distToTarget < 2.6 &&
+            distToTarget > 0.08;
+          const sharpCut =
+            isActiveSprint &&
+            speedX > 4.8 &&
+            curSpeedX > 2.0 &&
+            (curSpeedX < speedX * 0.68 || prevVx * vel.vx < 0);
+
+          const desiredIntensity =
+            brakingWide || sharpCut ? Math.min(1, 0.55 + (speedX - 4.0) / 6.2) : 0;
+
+          if (desiredIntensity > 0.05 && slideObj.intensity < 0.16) {
+            slideObj.dir = Math.sign(prevVx) || slideObj.dir || 1;
+          }
+
+          const rate = desiredIntensity > slideObj.intensity ? 13.0 : 11.5;
+          const nextIntensity =
+            slideObj.intensity +
+            (desiredIntensity - slideObj.intensity) * (1 - Math.exp((-rate * dt) / 1000));
+          slideObj.intensity = nextIntensity < 0.01 ? 0 : nextIntensity;
+
+          if (
+            desiredIntensity > 0.35 &&
+            slideObj.dustCooldownMs <= 0 &&
+            slideObj.intensity > 0.45
+          ) {
+            spawnSlideEffects(pos.x, pos.z, slideObj.dir);
+            slideObj.dustCooldownMs = 135;
+          }
+        };
+
+        updateSlideState(aiSlideRef.current, aiPosRef.current, aiTargetPosRef.current, aiVelRef.current, prevAiVx);
+        updateSlideState(
+          playerSlideRef.current,
+          playerPosRef.current,
+          playerTargetPosRef.current,
+          playerVelRef.current,
+          prevPlayerVx
+        );
+
+        // Continuous integrated athletic stride phase (calm, realistic footwork cadence; zero phase jumps)
+        const stepStridePhase = (
+          phase: number,
+          vel: { vx: number; vz: number },
+          slideIntensity: number
+        ) => {
+          const speed = Math.hypot(vel.vx, vel.vz);
+          if (speed < 0.35) return phase;
+          // ~1.1 to 1.85 full cycles/sec (2.2 to 3.7 steps/sec) scaled gently by speed and damped during slides
+          const omega = (4.6 + Math.min(6.4, speed * 0.45)) * (1 - slideIntensity * 0.88);
+          return (phase + omega * (dt / 1000)) % (Math.PI * 200);
+        };
+
+        aiStridePhaseRef.current = stepStridePhase(
+          aiStridePhaseRef.current,
+          aiVelRef.current,
+          aiSlideRef.current.intensity
+        );
+        playerStridePhaseRef.current = stepStridePhase(
+          playerStridePhaseRef.current,
+          playerVelRef.current,
+          playerSlideRef.current.intensity
+        );
+
+        // Dynamic high-intensity scrambling kinematics for both user and opponent on wide/fast chases
+        const updateScrambleIntensity = (
+          current: number,
+          pos: { x: number; z: number },
+          target: { x: number; z: number },
+          vel: { vx: number; vz: number }
+        ) => {
+          const speedMag = Math.hypot(vel.vx, vel.vz);
+          const distToTarget = Math.hypot(target.x - pos.x, target.z - pos.z);
+          let desired = 0;
+          if (isActiveSprint && (speedMag > 5.4 || (distToTarget > 1.35 && speedMag > 3.6))) {
+            const speedFactor = Math.max(0, (speedMag - 5.0) / 6.5);
+            const chaseFactor = distToTarget > 1.45 ? Math.min(0.85, (distToTarget - 1.1) / 3.2) : 0;
+            desired = Math.min(1, Math.max(speedFactor, chaseFactor));
+          }
+          const rate = desired > current ? 11.0 : 8.5;
+          const nextVal = current + (desired - current) * (1 - Math.exp((-rate * dt) / 1000));
+          return nextVal < 0.015 ? 0 : nextVal;
+        };
+
+        aiScrambleRef.current = updateScrambleIntensity(
+          aiScrambleRef.current,
+          aiPosRef.current,
+          aiTargetPosRef.current,
+          aiVelRef.current
+        );
+        playerScrambleRef.current = updateScrambleIntensity(
+          playerScrambleRef.current,
+          playerPosRef.current,
+          playerTargetPosRef.current,
+          playerVelRef.current
+        );
+
         if (aiSwingRef.current > 0) {
-          aiSwingRef.current = Math.max(0, aiSwingRef.current - dt / 260);
+          aiSwingRef.current = Math.max(0, aiSwingRef.current - dt / 185);
         }
         if (playerSwingRef.current > 0) {
-          playerSwingRef.current = Math.max(0, playerSwingRef.current - dt / 260);
+          playerSwingRef.current = Math.max(0, playerSwingRef.current - dt / 185);
+        }
+        if (aiServeJumpRef.current > 0) {
+          aiServeJumpRef.current = Math.max(0, aiServeJumpRef.current - dt / 260);
+        }
+        if (playerSplitStepRef.current > 0) {
+          playerSplitStepRef.current = Math.max(0, playerSplitStepRef.current - dt / 180);
+        }
+        if (aiSplitStepRef.current > 0) {
+          aiSplitStepRef.current = Math.max(0, aiSplitStepRef.current - dt / 180);
+        }
+        if (cameraRecoilRef.current > 0) {
+          cameraRecoilRef.current = Math.max(0, cameraRecoilRef.current - dt / 145);
         }
 
         if (bounceMarkRef.current) {
           bounceMarkRef.current.ageMs += dt;
+        }
+        if (hitFlashRef.current) {
+          hitFlashRef.current.ageMs += dt;
+          if (hitFlashRef.current.ageMs >= hitFlashRef.current.maxAgeMs) {
+            hitFlashRef.current = null;
+          }
+        }
+        if (netRippleAgeRef.current !== null) {
+          netRippleAgeRef.current += dt;
+          if (netRippleAgeRef.current >= 420) {
+            netRippleAgeRef.current = null;
+          }
+        }
+        if (skidMarksRef.current.length > 0) {
+          const activeSkids: CourtSkidMark[] = [];
+          for (let i = 0; i < skidMarksRef.current.length; i += 1) {
+            const m = skidMarksRef.current[i];
+            m.ageMs += dt;
+            if (m.ageMs < m.maxAgeMs) {
+              activeSkids.push(m);
+            }
+          }
+          skidMarksRef.current = activeSkids;
+        }
+        if (particlesRef.current.length > 0) {
+          const pDtSec = dt / 1000;
+          const activeParticles: CourtParticle[] = [];
+          for (let i = 0; i < particlesRef.current.length; i += 1) {
+            const p = particlesRef.current[i];
+            p.ageMs += dt;
+            if (p.ageMs >= p.maxAgeMs) continue;
+            p.x += p.vx * pDtSec;
+            p.y = Math.max(0.02, p.y + p.vy * pDtSec);
+            p.z += p.vz * pDtSec;
+            p.vy -= 8.5 * pDtSec;
+            activeParticles.push(p);
+          }
+          particlesRef.current = activeParticles;
         }
 
         if (curPhase === 'POINT_READY') {
@@ -2935,6 +3252,7 @@ export function MatchView({
           if (aiTossElapsedRef.current >= TOSS_DURATION_MS) {
             if (serve.outcome.isError) {
               aiSwingRef.current = 1;
+              spawnHitEffects(serve.flight.start, false, true);
               soundEngine.playHit('serve');
               flightRef.current = serve.flight;
               ballTrailRef.current = [];
@@ -2943,7 +3261,6 @@ export function MatchView({
               const serveVisual = getServeVisualDirection(serve.zone, side, false);
               const faultDesc = `${serveVisual.arrow} ${serveVisual.label} · ${serve.outcome.speedMph} mph`;
               const attemptNum = serveAttemptRef.current;
-              setIncomingSpeedMph(null);
               setLastShotReadout(
                 `${opponent.name} ${attemptNum === 1 ? '1st' : '2nd'} Serve Fault · ${faultDesc}`
               );
@@ -2966,8 +3283,8 @@ export function MatchView({
               };
               setPhaseSafe('BALL_IN_FLIGHT');
             } else {
-              // Computer always handles reacting to opponent serves automatically
               aiSwingRef.current = 1;
+              spawnHitEffects(serve.flight.start, false, true);
               soundEngine.playHit('serve');
               flightRef.current = serve.flight;
               ballTrailRef.current = [];
@@ -2997,14 +3314,13 @@ export function MatchView({
                   : Math.max(-6.3, Math.min(6.3, serve.flight.end.x)),
                 z: Math.max(-14.2, Math.min(-9.2, serve.flight.end.z - 0.2)),
               };
-              setIncomingSpeedMph(serve.outcome.speedMph);
               setLastShotReadout(
                 `${opponent.name} Serve${serve.isServeAndVolley ? ' & Volley' : ''} · ${serveDesc}`
               );
               setStatusHeadline(
                 serve.isServeAndVolley
-                  ? `${opponent.name} Serve & Volley — rushing the net!`
-                  : 'Auto-play · Computer tracking serve'
+                  ? `${opponent.name} Serve & Volley`
+                  : 'Incoming serve'
               );
 
               flightResolveMetaRef.current = {
@@ -3014,7 +3330,6 @@ export function MatchView({
                 chaseElapsedMs: 0,
               };
               pendingPostFlightRef.current = () => {
-                setIncomingSpeedMph(null);
                 if (isAutoAce) {
                   concludePoint('ai', `${opponent.name} Service Ace`, `${opponent.name} served ${serveDesc}`);
                   return;
@@ -3077,7 +3392,10 @@ export function MatchView({
           }
         } else if (curPhase === 'BALL_IN_FLIGHT' && flightRef.current) {
           const fl = flightRef.current;
+          const meta = flightResolveMetaRef.current;
           const prevFrac = Math.min(1, fl.elapsedMs / fl.durationMs);
+          const prevBallZ = ballPosRef.current?.z ?? null;
+
           fl.elapsedMs += dt;
           const frac = Math.min(1, fl.elapsedMs / fl.durationMs);
           const bounceFrac = fl.bounceTimeMs / fl.durationMs;
@@ -3093,17 +3411,22 @@ export function MatchView({
           );
           ballPosRef.current = sampled.pos;
           if (prevFrac < 1) {
-            ballTrailRef.current = [...ballTrailRef.current.slice(-12), sampled.pos];
+            ballTrailRef.current = [...ballTrailRef.current.slice(-14), sampled.pos];
+          }
+
+          // Subtle net cord vibration ripple when a low shot skims close over the net
+          if (prevBallZ !== null && prevBallZ * sampled.pos.z <= 0 && sampled.pos.y < 1.38) {
+            netRippleAgeRef.current = 0;
           }
 
           if (sampled.bounced && !fl.hasBounced) {
             fl.hasBounced = true;
             bounceMarkRef.current = { x: fl.bounce.x, z: fl.bounce.z, ageMs: 0 };
+            spawnBounceDust(fl.bounce.x, fl.bounce.z, fl.speedMph);
             soundEngine.playBounce();
           }
 
           if (frac >= 1) {
-            const meta = flightResolveMetaRef.current;
             if (fl.actor === 'player' && meta?.waitForAI) {
               const distToTarget = Math.hypot(
                 aiPosRef.current.x - aiTargetPosRef.current.x,
@@ -3121,9 +3444,10 @@ export function MatchView({
                 if (!fl.hasBounced && !fl.noBounce) {
                   fl.hasBounced = true;
                   bounceMarkRef.current = { x: fl.bounce.x, z: fl.bounce.z, ageMs: 0 };
+                  spawnBounceDust(fl.bounce.x, fl.bounce.z, fl.speedMph);
                   soundEngine.playBounce();
                 }
-                const winnerDwellMs = fl.isVolley ? 280 : 230;
+                const winnerDwellMs = fl.isVolley ? 260 : 210;
                 const carryT = Math.min(1, meta.chaseElapsedMs / winnerDwellMs);
                 const dirX = fl.end.x - fl.bounce.x;
                 const dirZ = fl.end.z - fl.bounce.z;
@@ -3173,7 +3497,7 @@ export function MatchView({
                   flightResolveMetaRef.current = null;
                   flightRef.current = null;
                   if (callback) callback();
-                } else if (meta.chaseElapsedMs >= 300) {
+                } else if (meta.chaseElapsedMs >= 280) {
                   const callback = pendingPostFlightRef.current;
                   const stillFar = distToTarget > 1.35 && Boolean(meta.canBeOutOfReachWinner);
                   const detail = meta.outOfReachDetail ?? fl.label;
@@ -3212,9 +3536,10 @@ export function MatchView({
                 if (!fl.hasBounced && !fl.noBounce) {
                   fl.hasBounced = true;
                   bounceMarkRef.current = { x: fl.bounce.x, z: fl.bounce.z, ageMs: 0 };
+                  spawnBounceDust(fl.bounce.x, fl.bounce.z, fl.speedMph);
                   soundEngine.playBounce();
                 }
-                const winnerDwellMs = fl.isVolley ? 280 : 230;
+                const winnerDwellMs = fl.isVolley ? 260 : 210;
                 const carryT = Math.min(1, meta.chaseElapsedMs / winnerDwellMs);
                 const dirX = fl.end.x - fl.bounce.x;
                 const dirZ = fl.end.z - fl.bounce.z;
@@ -3264,7 +3589,7 @@ export function MatchView({
                   flightResolveMetaRef.current = null;
                   flightRef.current = null;
                   if (callback) callback();
-                } else if (meta.chaseElapsedMs >= 300) {
+                } else if (meta.chaseElapsedMs >= 280) {
                   const callback = pendingPostFlightRef.current;
                   const stillFar = distToTarget > 1.45 && Boolean(meta.canPlayerMissOutOfReach);
                   const detail = meta.outOfReachDetail ?? fl.label;
@@ -3308,25 +3633,63 @@ export function MatchView({
       if (activeCamMode === 'first_person') {
         const targetEyeX = playerPosRef.current.x;
         const targetEyeZ = playerPosRef.current.z;
-        const eyeLerp = 1 - Math.exp((-9.5 * dt) / 1000);
+        const eyeLerp = 1 - Math.exp((-12.5 * dt) / 1000);
         cameraFocusRef.current.x += (targetEyeX - cameraFocusRef.current.x) * eyeLerp;
         cameraFocusRef.current.z += (targetEyeZ - cameraFocusRef.current.z) * eyeLerp;
 
-        const targetLookX = isStaticOverview
-          ? aiPosRef.current.x * 0.25
-          : isReviewingPaths
-            ? isDictatingPhase
-              ? 0
-              : aiPosRef.current.x * 0.35
-            : Math.max(
-                -3.0,
-                Math.min(
-                  3.0,
-                  aiPosRef.current.x * 0.34 + (activeBall ? activeBall.x * 0.28 : 0)
-                )
-              );
-        const lookLerp = 1 - Math.exp((-6.5 * dt) / 1000);
+        const isIncomingBall =
+          curPhase === 'BALL_IN_FLIGHT' && flightRef.current?.actor === 'ai' && activeBall !== null;
+        const isOutgoingBall =
+          curPhase === 'BALL_IN_FLIGHT' && flightRef.current?.actor === 'player' && activeBall !== null;
+
+        let targetLookX = 0;
+        let targetLookY = 0.72;
+        let gazeSpeed = 8.0;
+
+        if (isStaticOverview) {
+          targetLookX = aiPosRef.current.x * 0.25;
+          targetLookY = 0.78;
+        } else if (isReviewingPaths) {
+          // Center cleanly so all highlighted court sections are framed symmetrically
+          targetLookX = isDictatingPhase ? 0 : aiPosRef.current.x * 0.32;
+          targetLookY = 0.68;
+          gazeSpeed = 9.0;
+        } else if (curPhase === 'AI_SERVE_TOSS' && aiTossBall) {
+          // Eyes follow the opponent's serve toss upward
+          targetLookX = Math.max(-4.5, Math.min(4.5, aiTossBall.x * 0.68));
+          targetLookY = Math.max(0.75, Math.min(2.25, aiTossBall.y * 0.72 + 0.18));
+          gazeSpeed = 10.5;
+        } else if (isIncomingBall && activeBall) {
+          // Active First-Person eye tracking locking smoothly toward the incoming ball in 3D!
+          const approach = Math.max(0, Math.min(1, (12 - activeBall.z) / 22));
+          targetLookX = Math.max(
+            -5.0,
+            Math.min(5.0, activeBall.x * (0.76 + approach * 0.16) + aiPosRef.current.x * 0.08 * (1 - approach))
+          );
+          targetLookY = Math.max(0.32, Math.min(2.35, activeBall.y * 0.68 + 0.18));
+          gazeSpeed = 13.5;
+        } else if (isOutgoingBall && activeBall) {
+          targetLookX = Math.max(
+            -4.4,
+            Math.min(4.4, activeBall.x * 0.56 + aiPosRef.current.x * 0.28)
+          );
+          targetLookY = Math.max(0.55, Math.min(2.15, activeBall.y * 0.45 + 0.45));
+          gazeSpeed = 9.5;
+        } else {
+          targetLookX = Math.max(-3.6, Math.min(3.6, aiPosRef.current.x * 0.42));
+          targetLookY = 0.75;
+        }
+
+        const lookLerp = 1 - Math.exp((-gazeSpeed * dt) / 1000);
         cameraLookXRef.current += (targetLookX - cameraLookXRef.current) * lookLerp;
+        cameraLookYRef.current += (targetLookY - cameraLookYRef.current) * lookLerp;
+
+        const targetRoll =
+          !prefersReducedMotionRef.current && !isReviewingPaths
+            ? -playerSlideRef.current.dir * playerSlideRef.current.intensity * 0.038
+            : 0;
+        const rollLerp = 1 - Math.exp((-10 * dt) / 1000);
+        cameraRollRef.current += (targetRoll - cameraRollRef.current) * rollLerp;
       } else {
         const isFollow = activeCamMode === 'follow';
         const targetCamX =
@@ -3347,29 +3710,127 @@ export function MatchView({
           isFollow && !isStaticOverview
             ? Math.max(-1.0, Math.min(4.2, (playerPosRef.current.z + 11.6) * 0.42))
             : 0;
-        const camLerp = 1 - Math.exp((-4.8 * dt) / 1000);
+        const camLerp = 1 - Math.exp((-5.2 * dt) / 1000);
         cameraFocusRef.current.x += (targetCamX - cameraFocusRef.current.x) * camLerp;
         cameraFocusRef.current.z += (targetCamZ - cameraFocusRef.current.z) * camLerp;
         cameraLookXRef.current = 0;
+        cameraLookYRef.current = 0.72;
+        cameraRollRef.current = 0;
       }
 
-      // Render ultra-HD 30fps court canvas
+      // Smoothly damped first-person head-bob, slide dip, & strike recoil (zero camera snap on slide)
+      const playerSpeedMag = Math.hypot(playerVelRef.current.vx, playerVelRef.current.vz);
+      const pSlideInt = playerSlideRef.current.intensity;
+      const pSlideEase = pSlideInt * pSlideInt * (3 - 2 * pSlideInt);
+      const slideDipY =
+        activeCamMode === 'first_person' && !prefersReducedMotionRef.current && !isReviewingPaths
+          ? -pSlideEase * 0.16
+          : 0;
+      const targetEyeBobY =
+        activeCamMode === 'first_person'
+          ? isReviewingPaths
+            ? 0.12
+            : !prefersReducedMotionRef.current
+              ? Math.sin(playerStridePhaseRef.current) * Math.min(0.042, playerSpeedMag * 0.0055) * (1 - pSlideEase * 0.85) +
+                Math.sin(playerSplitStepRef.current * Math.PI) * 0.055 +
+                slideDipY
+              : 0
+          : 0;
+      const bobLerp = 1 - Math.exp((-10.5 * dt) / 1000);
+      cameraEyeBobYRef.current += (targetEyeBobY - cameraEyeBobYRef.current) * bobLerp;
+      const cameraEyeBobY = cameraEyeBobYRef.current;
+      const cameraRecoilZ =
+        activeCamMode === 'first_person' && !prefersReducedMotionRef.current
+          ? cameraRecoilRef.current * 0.28
+          : 0;
+
+      // Build on-court interactive zone metadata and mark minimal-error option(s) with isSafest
+      let zoneLabels: CourtZoneLabelInfo[] | undefined;
+      if (curPhase === 'PLAYER_SERVE_CHOOSE') {
+        const curTactic = tacticRef.current;
+        const zones = getSpatialServeZones(side, true);
+        const rawZones = zones.map((zone, idx) => {
+          const info = getServeVisualDirection(zone, side, true);
+          const err = getShotErrorChance('serve', curTactic, zone);
+          return {
+            id: zone,
+            label: info.label,
+            arrow: info.arrow,
+            errorPct: err.errorPct,
+            isMiddle: err.isMiddle,
+            keyHint: `[${idx + 1}]`,
+          };
+        });
+        const minErr = Math.min(...rawZones.map((item) => item.errorPct));
+        zoneLabels = rawZones.map((item) => ({
+          ...item,
+          isSafest: item.errorPct === minErr,
+        }));
+      } else if (curPhase === 'PLAYER_DICTATE') {
+        const curTactic = tacticRef.current;
+        const shotKind = dictateShotKindRef.current;
+        const strikeX = dictationStanceRef.current?.ballStrikeX ?? playerPosRef.current.x;
+        const dirs = sortDirectionsSpatially(
+          dictationStanceRef.current?.availableDirections ?? ['crosscourt', 'middle', 'down_the_line'],
+          strikeX,
+          false,
+          'Right-handed'
+        );
+        const rawDirs = dirs.map((dir, idx) => {
+          const info = getShotVisualDirection(dir, strikeX, false, 'Right-handed');
+          const err = getShotErrorChance(
+            shotKind,
+            curTactic,
+            dir,
+            shotKind === 'return' ? returnPositionRef.current : undefined
+          );
+          return {
+            id: dir,
+            label: info.label,
+            arrow: info.arrow,
+            errorPct: err.errorPct,
+            isMiddle: err.isMiddle,
+            keyHint: `[${idx + 1}]`,
+          };
+        });
+        const minErr = Math.min(...rawDirs.map((item) => item.errorPct));
+        zoneLabels = rawDirs.map((item) => ({
+          ...item,
+          isSafest: item.errorPct === minErr,
+        }));
+      }
+
+      // Render ultra-HD 60fps court canvas
       const canvas = canvasRef.current;
       if (canvas) {
         const prepared = prepareHDCanvas(canvas);
         if (prepared) {
           const { ctx, width: w, height: h } = prepared;
-          renderCourtFrame(ctx, w, h, {
+          const renderState: CourtRenderState = {
             ball: ballPosRef.current,
             ballTrail: ballTrailRef.current,
+            ballSpeedMph: flightRef.current?.speedMph,
             bounceMark: bounceMarkRef.current,
+            hitFlash: hitFlashRef.current,
+            particles: particlesRef.current,
+            skidMarks: skidMarksRef.current,
+            netRippleAgeMs: netRippleAgeRef.current,
             aiPos: aiPosRef.current,
             playerPos: playerPosRef.current,
             aiVel: aiVelRef.current,
             playerVel: playerVelRef.current,
+            aiSlide: aiSlideRef.current,
+            playerSlide: playerSlideRef.current,
+            aiScramble: aiScrambleRef.current,
+            playerScramble: playerScrambleRef.current,
+            aiStridePhase: aiStridePhaseRef.current,
+            playerStridePhase: playerStridePhaseRef.current,
             playerStrikeX: dictationStanceRef.current?.ballStrikeX,
             aiSwingProgress: aiSwingRef.current,
             playerSwingProgress: playerSwingRef.current,
+            aiServeJump: aiServeJumpRef.current,
+            playerSplitStep: playerSplitStepRef.current,
+            aiSplitStep: aiSplitStepRef.current,
             aiTossBall,
             aiServeTossProgress,
             opponentId: opponent.id,
@@ -3380,21 +3841,35 @@ export function MatchView({
             followCamera: activeCamMode === 'follow',
             cameraMode: activeCamMode,
             cameraLookX: cameraLookXRef.current,
+            cameraLookY: cameraLookYRef.current,
+            cameraEyeBobY,
+            cameraRecoilZ,
+            cameraRollRad: cameraRollRef.current,
             highlightServeZones: curPhase === 'PLAYER_SERVE_CHOOSE',
             previewServeZones: curPhase === 'PLAYER_SERVE_CHOOSE',
             activeServeTarget: hoverServeRef.current,
             highlightDirection: hoverDirRef.current,
             previewDirections:
               curPhase === 'PLAYER_DICTATE' ? previewDirectionsRef.current : undefined,
+            zoneLabels,
             highlightMode:
               curPhase === 'PLAYER_DICTATE'
                 ? 'dictate'
                 : curPhase === 'PLAYER_SERVE_CHOOSE'
                   ? 'serve_player'
                   : null,
-          });
+          };
 
-          if (recorderRef.current?.isRecording() && !isOverlayPausedRef.current) {
+          lastRenderStateRef.current = renderState;
+          renderCourtFrame(ctx, w, h, renderState);
+
+          // Throttle gameplay video capture to 30fps so encoding stays light and crash-free on mobile
+          if (
+            recorderRef.current?.isRecording() &&
+            !isOverlayPausedRef.current &&
+            now - lastRecordFrameMsRef.current >= 32
+          ) {
+            lastRecordFrameMsRef.current = now;
             recorderRef.current.drawFrame(canvas, buildRecorderHud(now));
           }
         }
@@ -3415,7 +3890,114 @@ export function MatchView({
     opponent,
     prepareAISecondServe,
     setPhaseSafe,
+    spawnBounceDust,
+    spawnHitEffects,
+    spawnSlideEffects,
   ]);
+
+  // Direct Canvas Pointer Interactions: Tap-to-React + Tap-on-Court Dictation + Tap-to-Continue
+  const handleCanvasPointerMove = useCallback(
+    (e: ReactPointerEvent<HTMLCanvasElement>) => {
+      if (e.pointerType === 'touch') return;
+      const curPhase = phaseRef.current;
+      if (
+        (curPhase !== 'PLAYER_SERVE_CHOOSE' && curPhase !== 'PLAYER_DICTATE') ||
+        isOverlayPausedRef.current
+      ) {
+        if (canvasCursorPointer) setCanvasCursorPointer(false);
+        return;
+      }
+
+      const canvas = canvasRef.current;
+      const renderState = lastRenderStateRef.current;
+      if (!canvas || !renderState) return;
+      const rect = canvas.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      const zones = computeInteractiveCourtZones(rect.width, rect.height, renderState);
+      const hit = hitTestInteractiveCourtZone(px, py, zones, rect.width);
+
+      if (curPhase === 'PLAYER_SERVE_CHOOSE') {
+        const nextZone = hit?.kind === 'serve' ? (hit.id as ServeZone) : null;
+        if (hoverServeRef.current !== nextZone) {
+          hoverServeRef.current = nextZone;
+          setHoverServeZone(nextZone);
+        }
+        setCanvasCursorPointer(nextZone !== null);
+      } else {
+        const nextDir = hit?.kind === 'dictate' ? (hit.id as ShotDirection) : null;
+        if (hoverDirRef.current !== nextDir) {
+          hoverDirRef.current = nextDir;
+          setHoverDirection(nextDir);
+        }
+        setCanvasCursorPointer(nextDir !== null);
+      }
+    },
+    [canvasCursorPointer]
+  );
+
+  const handleCanvasPointerLeave = useCallback(() => {
+    setCanvasCursorPointer(false);
+    if (hoverServeRef.current !== null) {
+      hoverServeRef.current = null;
+      setHoverServeZone(null);
+    }
+    if (hoverDirRef.current !== null) {
+      hoverDirRef.current = null;
+      setHoverDirection(null);
+    }
+  }, []);
+
+  const handleCanvasPointerDown = useCallback(
+    (e: ReactPointerEvent<HTMLCanvasElement>) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (activeGuideTip !== null || showOpponentPicker || showShareModal) return;
+
+      if (showCompactMenu) {
+        setShowCompactMenu(false);
+        return;
+      }
+
+      const curPhase = phaseRef.current;
+
+      // 1. Direct tap on highlighted court sections during Serve / Shot Dictation
+      if (curPhase === 'PLAYER_SERVE_CHOOSE' || curPhase === 'PLAYER_DICTATE') {
+        const canvas = canvasRef.current;
+        const renderState = lastRenderStateRef.current;
+        if (!canvas || !renderState) return;
+        const rect = canvas.getBoundingClientRect();
+        const px = e.clientX - rect.left;
+        const py = e.clientY - rect.top;
+        const zones = computeInteractiveCourtZones(rect.width, rect.height, renderState);
+        const hit = hitTestInteractiveCourtZone(px, py, zones, rect.width);
+        if (!hit) return;
+
+        e.preventDefault();
+        setCanvasCursorPointer(false);
+        if (hit.kind === 'serve') {
+          handlePlayerServe(hit.id as ServeZone);
+        } else {
+          handleDictateShot(hit.id as ShotDirection);
+        }
+        return;
+      }
+
+      // 3. Tap anywhere on court to start next point cleanly
+      if (curPhase === 'POINT_OVER') {
+        e.preventDefault();
+        beginActivePoint(false);
+      }
+    },
+    [
+      activeGuideTip,
+      beginActivePoint,
+      handleDictateShot,
+      handlePlayerServe,
+      showCompactMenu,
+      showOpponentPicker,
+      showShareModal,
+    ]
+  );
 
   const toggleMute = () => {
     const next = !muted;
@@ -3425,115 +4007,81 @@ export function MatchView({
 
   const courtSide = getCourtSideForScore(score);
   const formattedPts = formatPointScore(score.playerPoints, score.aiPoints, Boolean(score.isTiebreak));
-  const spatialServeZones = getSpatialServeZones(courtSide, true);
-  const dictateStrikeX = dictationStance?.ballStrikeX ?? 0;
-  const dictateDirections = sortDirectionsSpatially(
-    dictationStance?.availableDirections ?? ['crosscourt', 'middle', 'down_the_line'],
-    dictateStrikeX,
-    false,
-    'Right-handed'
-  );
   const countdownRatio =
     countdownTotalMs > 0 ? Math.max(0, Math.min(1, countdownMs / countdownTotalMs)) : 0;
 
   const isCountdownPhase = phase === 'PLAYER_DICTATE' || phase === 'PLAYER_SERVE_CHOOSE';
 
-  const isAutoPlayingPhase =
-    phase === 'BALL_IN_FLIGHT' || phase === 'POINT_READY' || phase === 'AI_SERVE_TOSS';
-
-  const thumbPadAlignClass =
-    thumbAlign === 'left'
-      ? 'w-[264px] max-w-full mr-auto sm:w-full sm:mx-0'
-      : thumbAlign === 'center'
-        ? 'w-[264px] max-w-full mx-auto sm:w-full sm:mx-0'
-        : 'w-[264px] max-w-full ml-auto sm:w-full sm:mx-0';
-
-  const renderComputerSpeedDisplay = () => (
-    <div
-      aria-label={`Computer chosen ball speed: ${tactic === 'fast' ? 'Fast' : 'Slow'}`}
-      className="flex items-center justify-between sm:justify-start gap-2.5 px-3 py-1.5 sm:py-0 rounded-lg sm:rounded-md bg-black/35 border border-white/10 shrink-0 w-full sm:w-auto sm:h-11 whitespace-nowrap"
-    >
-      <div className="flex flex-col leading-tight">
-        <span className="font-mono text-[9.5px] uppercase tracking-[0.06em] text-white/50">
-          Ball Speed
-        </span>
-        <span
-          className={`text-xs font-semibold ${
-            tactic === 'fast' ? 'text-[#DCF218]' : 'text-white'
-          }`}
-        >
-          {tactic === 'fast' ? 'Fast' : 'Slow'}
-        </span>
-      </div>
-      <span className="font-mono text-[10px] text-white/60">
-        {tactic === 'fast' ? 'Higher err · Power' : 'Lower err · Control'}
-      </span>
-    </div>
-  );
-
   return (
     <div
-      className="min-h-dvh desktop-viewport-lock bg-[#111715] text-[#F4F6F4] flex flex-col select-none"
+      className="fixed inset-0 h-dvh w-screen overflow-hidden bg-[#0C1211] text-[#F4F6F4] select-none"
       onContextMenu={(e) => e.preventDefault()}
     >
-      {/* Compact Top Match Scoreboard Bar */}
-      <header className="w-full shrink-0 border-b border-white/10 bg-[#111715] pt-safe">
-        <div className="max-w-[1000px] mx-auto px-2.5 sm:px-4 py-1.5 sm:py-2 flex items-center justify-between gap-2 sm:gap-4">
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={onBack}
-              aria-label={`Back to ${backLabel}`}
-              className="inline-flex items-center justify-center sm:justify-start gap-1.5 min-h-[36px] min-w-[36px] sm:min-w-0 sm:min-h-0 px-1.5 sm:px-0 text-xs font-medium text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded"
-            >
-              <ArrowLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-              <span className="hidden sm:inline">{backLabel}</span>
-            </button>
-            <span className="hidden md:inline text-white/20" aria-hidden="true">
-              /
-            </span>
-            <span className="hidden md:inline text-sm font-semibold tracking-tight text-white whitespace-nowrap shrink-0">
-              VTennis
-            </span>
-          </div>
+      {/* Full-Viewport Dominating First-Person / Court Canvas (Mobile, Tablet, Desktop Edge-to-Edge) */}
+      <canvas
+        ref={canvasRef}
+        onPointerMove={handleCanvasPointerMove}
+        onPointerLeave={handleCanvasPointerLeave}
+        onPointerDown={handleCanvasPointerDown}
+        className={`absolute inset-0 w-full h-full block touch-none ${
+          canvasCursorPointer || phase === 'POINT_OVER'
+            ? 'cursor-pointer'
+            : 'cursor-default'
+        }`}
+      />
 
-          {/* Clean Tabular Tennis Scoreboard */}
-          <div className="flex items-center gap-1.5 sm:gap-4 font-mono text-[11px] sm:text-sm tabular-nums min-w-0">
-            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+      {/* Ultra-Compact Floating Top HUD (Non-Interfering Edge Anchors) */}
+      <header className="pointer-events-none absolute top-0 inset-x-0 z-20 pt-safe px-2 sm:px-3.5 py-1.5 sm:py-2 flex items-start justify-between gap-1.5 sm:gap-2">
+        {/* Left/Center Compact Scoreboard Cluster */}
+        <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2.5 bg-[#0D1412]/72 backdrop-blur-md border border-white/12 rounded-lg px-2 sm:px-3 py-1 shadow-lg min-w-0 max-w-[68vw] sm:max-w-none">
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label={`Back to ${backLabel}`}
+            className="inline-flex items-center justify-center min-h-[30px] min-w-[30px] sm:min-h-[28px] sm:min-w-0 sm:gap-1 text-xs font-medium text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded"
+          >
+            <ArrowLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+            <span className="hidden lg:inline">{backLabel}</span>
+          </button>
+
+          <span className="w-px h-3.5 bg-white/15 shrink-0" aria-hidden="true" />
+
+          {/* Clean Tabular Tennis Tiebreak Scoreboard */}
+          <div className="flex items-center gap-1.5 sm:gap-2.5 font-mono text-[11px] sm:text-xs tabular-nums min-w-0">
+            <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
               <button
                 type="button"
-                onClick={() => setShowOpponentPicker(true)}
+                onClick={() => {
+                  setShowCompactMenu(false);
+                  setShowOpponentPicker(true);
+                }}
                 title="Change opponent"
-                className="text-white/75 hover:text-[#DCF218] transition-colors whitespace-nowrap truncate max-w-[74px] sm:max-w-none cursor-pointer"
+                className="text-white/80 hover:text-[#DCF218] transition-colors whitespace-nowrap truncate max-w-[74px] sm:max-w-[125px] cursor-pointer"
               >
                 {score.server === 'ai' && (
-                  <span className="sm:hidden text-[#DCF218] mr-1" aria-label="Serving">
+                  <span className="text-[#DCF218] mr-1" aria-label="Serving">
                     •
                   </span>
                 )}
                 {opponent.name}
-                {score.server === 'ai' && <span className="hidden sm:inline"> · Serve</span>}
               </button>
-              <span className="font-semibold text-white">{score.aiGames}</span>
-              <span className="text-[#DCF218] font-semibold w-5 sm:w-6 text-right">
+              <span className="text-[#DCF218] font-semibold w-5 text-right">
                 {formattedPts.ai}
               </span>
             </div>
 
-            <span className="text-white/25" aria-hidden="true">
-              {score.isTiebreak ? 'TB' : '—'}
+            <span className="text-white/40 text-[10px] font-semibold" aria-hidden="true">
+              TB
             </span>
 
-            <div className="flex items-center gap-1.5 sm:gap-2">
-              <span className="text-[#DCF218] font-semibold w-5 sm:w-6 text-left">
+            <div className="flex items-center gap-1 sm:gap-1.5">
+              <span className="text-[#DCF218] font-semibold w-5 text-left">
                 {formattedPts.player}
               </span>
-              <span className="font-semibold text-white">{score.playerGames}</span>
               <span className="text-white/90 whitespace-nowrap">
                 You
-                {score.server === 'player' && <span className="hidden sm:inline"> · Serve</span>}
                 {score.server === 'player' && (
-                  <span className="sm:hidden text-[#DCF218] ml-1" aria-label="Serving">
+                  <span className="text-[#DCF218] ml-1" aria-label="Serving">
                     •
                   </span>
                 )}
@@ -3541,16 +4089,81 @@ export function MatchView({
             </div>
           </div>
 
-          <div className="flex items-center gap-0.5 sm:gap-2.5 shrink-0">
+          <span className="hidden md:inline w-px h-3.5 bg-white/15 shrink-0" aria-hidden="true" />
+          <span className="hidden md:inline font-mono text-[10px] text-white/60 whitespace-nowrap">
+            {courtSide === 'deuce' ? 'Deuce' : 'Ad'} ·{' '}
+            <span className={serveAttempt === 2 ? 'text-amber-300 font-semibold' : ''}>
+              {serveAttempt === 1 ? '1st' : '2nd'}
+            </span>
+          </span>
+        </div>
+
+        {/* Right Compact Utility Bar (Desktop/Tablet inline icons; Mobile single overflow trigger) */}
+        <div className="pointer-events-auto relative flex items-center gap-0.5 sm:gap-1 bg-[#0D1412]/72 backdrop-blur-md border border-white/12 rounded-lg px-1.5 sm:px-2 py-1 shadow-lg shrink-0">
+          {isRecording && (
+            <button
+              type="button"
+              onClick={() => void handleStopRecording()}
+              aria-label="Stop recording and preview clip"
+              title="Stop recording & preview clip"
+              className="inline-flex items-center justify-center gap-1 min-h-[30px] px-1.5 text-[11px] font-mono font-semibold text-rose-400 hover:text-rose-300 transition-colors cursor-pointer rounded"
+            >
+              <span
+                className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0"
+                aria-hidden="true"
+              />
+              <span className="tabular-nums">
+                {Math.floor(recordingSeconds / 60)}:
+                {String(recordingSeconds % 60).padStart(2, '0')}
+              </span>
+            </button>
+          )}
+
+          {/* Always-Accessible Compact Camera Toggle */}
+          <button
+            type="button"
+            onClick={cycleCameraMode}
+            aria-label={
+              cameraMode === 'first_person'
+                ? 'Camera angle: First Person. Switch to Follow Camera'
+                : cameraMode === 'follow'
+                  ? 'Camera angle: Follow Camera. Switch to Fixed Camera'
+                  : 'Camera angle: Fixed Camera. Switch to First Person'
+            }
+            title={
+              cameraMode === 'first_person'
+                ? 'Camera: 1st Person (click for Follow)'
+                : cameraMode === 'follow'
+                  ? 'Camera: Follow (click for Fixed)'
+                  : 'Camera: Fixed (click for 1st Person)'
+            }
+            className={`inline-flex items-center justify-center gap-1 min-h-[30px] px-1.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded ${
+              cameraMode === 'first_person' || cameraMode === 'follow'
+                ? 'text-[#DCF218]'
+                : 'text-white/65 hover:text-white'
+            }`}
+          >
+            {cameraMode === 'first_person' ? (
+              <Eye className="w-3.5 h-3.5" />
+            ) : (
+              <Focus className="w-3.5 h-3.5" />
+            )}
+            <span className="font-mono text-[10px] sm:text-[11px]">
+              {cameraMode === 'first_person' ? '1P' : cameraMode === 'follow' ? 'FLW' : 'FIX'}
+            </span>
+          </button>
+
+          {/* Tablet/Desktop Compact Utility Buttons */}
+          <div className="hidden sm:flex items-center gap-0.5">
             <button
               type="button"
               onClick={() => setShowOpponentPicker(true)}
               aria-label="Select opponent"
               title="Select opponent"
-              className="inline-flex items-center justify-center gap-1 min-h-[36px] min-w-[34px] sm:min-h-0 sm:min-w-0 px-1 sm:px-0 text-xs font-medium text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded"
+              className="inline-flex items-center justify-center gap-1 min-h-[30px] px-1.5 text-xs font-medium text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded"
             >
-              <Users className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-              <span className="hidden md:inline">Opponents</span>
+              <Users className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Opponents</span>
             </button>
             <button
               type="button"
@@ -3558,599 +4171,340 @@ export function MatchView({
               aria-pressed={guideMode}
               aria-label={guideMode ? 'Turn off interactive guide' : 'Turn on interactive guide'}
               title={guideMode ? 'Guide On — pauses at key moments' : 'Learn the App Guide'}
-              className={`inline-flex items-center justify-center gap-1 min-h-[36px] min-w-[34px] sm:min-h-0 sm:min-w-0 px-1 sm:px-0 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded ${
+              className={`inline-flex items-center justify-center gap-1 min-h-[30px] px-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded ${
                 guideMode ? 'text-[#DCF218]' : 'text-white/65 hover:text-white'
               }`}
             >
-              <BookOpen className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-              <span className="hidden md:inline">{guideMode ? 'Guide On' : 'Guide'}</span>
+              <BookOpen className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">{guideMode ? 'Guide On' : 'Guide'}</span>
             </button>
-            <button
-              type="button"
-              onClick={cycleCameraMode}
-              aria-label={
-                cameraMode === 'first_person'
-                  ? 'Camera angle: First Person. Switch to Follow Camera'
-                  : cameraMode === 'follow'
-                    ? 'Camera angle: Follow Camera. Switch to Fixed Camera'
-                    : 'Camera angle: Fixed Camera. Switch to First Person'
-              }
-              title={
-                cameraMode === 'first_person'
-                  ? 'Camera: 1st Person (click for Follow)'
-                  : cameraMode === 'follow'
-                    ? 'Camera: Follow (click for Fixed)'
-                    : 'Camera: Fixed (click for 1st Person)'
-              }
-              className={`inline-flex items-center justify-center gap-1 min-h-[36px] min-w-[34px] sm:min-h-0 sm:min-w-0 px-1 sm:px-0 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded ${
-                cameraMode === 'first_person' || cameraMode === 'follow'
-                  ? 'text-[#DCF218]'
-                  : 'text-white/55 hover:text-white'
-              }`}
-            >
-              {cameraMode === 'first_person' ? (
-                <Eye className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-              ) : (
-                <Focus className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-              )}
-              <span className="sm:hidden font-mono text-[10px]">
-                {cameraMode === 'first_person' ? '1P' : cameraMode === 'follow' ? 'FLW' : 'FIX'}
-              </span>
-              <span className="hidden sm:inline">
-                {cameraMode === 'first_person'
-                  ? '1st Person'
-                  : cameraMode === 'follow'
-                    ? 'Follow Cam'
-                    : 'Fixed Cam'}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (isRecording) {
-                  void handleStopRecording();
-                } else {
+            {!isRecording && (
+              <button
+                type="button"
+                onClick={() => {
                   setShareFeedback(null);
                   setRecordingError(null);
                   setShowShareModal(true);
-                }
-              }}
-              aria-label={isRecording ? 'Stop recording and share clip' : 'Share and record gameplay'}
-              title={isRecording ? 'Stop recording & preview clip' : 'Record & share gameplay'}
-              className={`inline-flex items-center justify-center gap-1 min-h-[36px] min-w-[34px] sm:min-h-0 sm:min-w-0 px-1.5 sm:px-0 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded ${
-                isRecording ? 'text-rose-400 hover:text-rose-300' : 'text-white/75 hover:text-white'
-              }`}
-            >
-              {isRecording ? (
-                <>
-                  <span
-                    className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span className="font-mono text-[11px] tabular-nums">
-                    {Math.floor(recordingSeconds / 60)}:
-                    {String(recordingSeconds % 60).padStart(2, '0')}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <Share2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-                  <span className="hidden md:inline">Share</span>
-                </>
-              )}
-            </button>
+                }}
+                aria-label="Share and record gameplay"
+                title="Record & share gameplay"
+                className="inline-flex items-center justify-center gap-1 min-h-[30px] px-1.5 text-xs font-medium text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span className="hidden lg:inline">Share</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={toggleMute}
               aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-              className="inline-flex items-center justify-center min-h-[36px] min-w-[32px] sm:min-h-0 sm:min-w-0 text-white/70 hover:text-white transition-colors cursor-pointer rounded"
+              title={muted ? 'Unmute audio' : 'Mute audio'}
+              className="inline-flex items-center justify-center min-h-[30px] min-w-[28px] text-white/70 hover:text-white transition-colors cursor-pointer rounded"
             >
-              {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
             </button>
             <button
               type="button"
               onClick={handleRestartMatch}
-              aria-label="Restart set"
-              className="inline-flex items-center justify-center gap-1.5 min-h-[36px] min-w-[32px] sm:min-h-0 sm:min-w-0 text-xs font-medium text-white/70 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded"
+              aria-label="Restart tiebreaker"
+              title="Restart tiebreaker"
+              className="inline-flex items-center justify-center min-h-[30px] min-w-[28px] text-white/70 hover:text-white transition-colors cursor-pointer rounded"
             >
-              <RotateCcw className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-              <span className="hidden lg:inline">Restart</span>
+              <RotateCcw className="w-3.5 h-3.5" />
             </button>
           </div>
+
+          {/* Mobile Single Overflow Menu Button (keeps screen clean & unobstructed) */}
+          <button
+            type="button"
+            onClick={() => setShowCompactMenu((prev) => !prev)}
+            aria-expanded={showCompactMenu}
+            aria-label="Match menu"
+            className={`sm:hidden inline-flex items-center justify-center min-h-[30px] min-w-[30px] rounded transition-colors cursor-pointer ${
+              showCompactMenu || guideMode ? 'text-[#DCF218]' : 'text-white/80 hover:text-white'
+            }`}
+          >
+            <MoreHorizontal className="w-4 h-4" />
+          </button>
+
+          {/* Compact Mobile Utility Dropdown */}
+          {showCompactMenu && (
+            <div
+              role="menu"
+              className="sm:hidden absolute top-full right-0 mt-1.5 w-44 rounded-lg bg-[#121B18]/96 backdrop-blur-md border border-white/15 shadow-2xl py-1 z-40"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowCompactMenu(false);
+                  setShowOpponentPicker(true);
+                }}
+                className="w-full px-3 py-2.5 text-left text-xs font-medium text-white/90 hover:bg-white/10 flex items-center gap-2.5 cursor-pointer"
+              >
+                <Users className="w-3.5 h-3.5 text-white/70" />
+                <span>Opponents</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowCompactMenu(false);
+                  handleToggleGuideMode();
+                }}
+                className={`w-full px-3 py-2.5 text-left text-xs font-medium hover:bg-white/10 flex items-center gap-2.5 cursor-pointer ${
+                  guideMode ? 'text-[#DCF218]' : 'text-white/90'
+                }`}
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>{guideMode ? 'Guide: On' : 'Guide: Off'}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowCompactMenu(false);
+                  if (isRecording) {
+                    void handleStopRecording();
+                  } else {
+                    setShareFeedback(null);
+                    setRecordingError(null);
+                    setShowShareModal(true);
+                  }
+                }}
+                className="w-full px-3 py-2.5 text-left text-xs font-medium text-white/90 hover:bg-white/10 flex items-center gap-2.5 cursor-pointer"
+              >
+                <Share2 className="w-3.5 h-3.5 text-white/70" />
+                <span>{isRecording ? 'Stop Recording' : 'Record & Share'}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowCompactMenu(false);
+                  toggleMute();
+                }}
+                className="w-full px-3 py-2.5 text-left text-xs font-medium text-white/90 hover:bg-white/10 flex items-center gap-2.5 cursor-pointer"
+              >
+                {muted ? (
+                  <VolumeX className="w-3.5 h-3.5 text-white/70" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5 text-white/70" />
+                )}
+                <span>{muted ? 'Unmute Audio' : 'Mute Audio'}</span>
+              </button>
+              <div className="my-1 border-t border-white/10" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowCompactMenu(false);
+                  handleRestartMatch();
+                }}
+                className="w-full px-3 py-2.5 text-left text-xs font-medium text-white/80 hover:bg-white/10 flex items-center gap-2.5 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-white/65" />
+                <span>Restart Tiebreak</span>
+              </button>
+            </div>
+          )}
         </div>
       </header>
 
-      {/* Responsive Arena (Scrollable on Mobile Portrait & Landscape, Locked on Desktop) */}
-      <main className="flex-1 min-h-0 max-w-[1000px] w-full mx-auto px-2.5 sm:px-5 pt-1.5 sm:py-2 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] sm:pb-3 flex flex-col gap-1.5 sm:gap-2">
-        {/* Single-Line Shot Readout Strip Above Court */}
-        <div className="shrink-0 flex items-center justify-between gap-2 sm:gap-3 text-[11px] leading-tight">
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-            <span className="font-medium text-white truncate">{statusHeadline}</span>
-            {reactionFeedback && (
-              <>
-                <span className="text-white/30 shrink-0" aria-hidden="true">
-                  ·
-                </span>
-                <span
-                  className={`font-mono whitespace-nowrap truncate ${
-                    reactionFeedback.tone === 'positive'
-                      ? 'text-[#DCF218]'
-                      : reactionFeedback.tone === 'negative'
-                        ? 'text-rose-300'
-                        : 'text-white/75'
-                  }`}
-                >
-                  {reactionFeedback.text}
-                </span>
-              </>
-            )}
-          </div>
-
-          <div className="hidden sm:block font-mono text-[11px] text-white/55 tabular-nums truncate shrink-0 max-w-[44%]">
-            {lastShotReadout}
-          </div>
-        </div>
-
-        {/* Centered Court-Level 3D Perspective Viewport (Balanced height on mobile portrait, full height on desktop) */}
-        <div className="flex-1 min-h-0 w-full flex items-center justify-center py-1 sm:py-0">
-          <div className="relative w-full h-[41dvh] min-h-[245px] max-h-[370px] sm:h-full sm:max-h-none lg:min-h-[300px] bg-[#101514] rounded-lg overflow-hidden border border-white/10">
-            <canvas ref={canvasRef} className="w-full h-full block" />
-
-          {/* Minimal Corner Court Orientation Label */}
-          <div className="pointer-events-none absolute top-2 left-2.5 sm:top-2.5 sm:left-3.5 text-[10px] font-mono text-white/60">
-            {courtSide === 'deuce' ? 'Deuce' : 'Ad'}
-            <span className="hidden sm:inline"> Court</span> ·{' '}
-            <span className={serveAttempt === 2 ? 'text-amber-300 font-semibold' : ''}>
-              {serveAttempt === 1 ? '1st Serve' : '2nd Serve'}
+      {/* Minimal Visual Countdown Bar During Court-Zone Selection (Zero Text/Stats Clutter) */}
+      {isCountdownPhase && (
+        <div className="pointer-events-none absolute top-[calc(env(safe-area-inset-top,0px)+3.2rem)] sm:top-[calc(env(safe-area-inset-top,0px)+3.35rem)] inset-x-4 z-20 flex justify-center">
+          <div className="w-full max-w-[260px] flex items-center gap-2 bg-[#0D1412]/72 backdrop-blur-md border border-white/12 rounded-md px-2.5 py-1 shadow-lg">
+            <span
+              className={`font-mono text-[10px] font-semibold uppercase tracking-[0.06em] shrink-0 ${
+                tactic === 'fast' ? 'text-[#DCF218]' : 'text-white/80'
+              }`}
+            >
+              {tactic === 'fast' ? 'Fast' : 'Slow'}
             </span>
-            {' · '}
-            {score.isTiebreak ? (
-              <span className="text-[#DCF218] font-semibold">Tiebreak</span>
-            ) : (
-              <span>
-                <span className="sm:hidden">Set to 6</span>
-                <span className="hidden sm:inline">1 Set · Tiebreak at 6–6</span>
-              </span>
-            )}
-          </div>
-
-          {isCountdownPhase && (
-            <div className="hidden sm:block pointer-events-none absolute top-2.5 right-3.5 text-[10px] font-mono text-[#DCF218]">
-              Direction Lines &amp; Stats Active · Hover below to isolate
-            </div>
-          )}
-
-          {/* Initial Match Start Overlay (only at the start of the set) */}
-          {phase === 'POINT_CONFIRM' && (
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="match-start-title"
-              className="absolute inset-0 bg-[#0D1311]/72 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4"
-            >
-              <div className="max-w-sm w-full bg-[#151E1B] border border-white/15 rounded-lg p-4 sm:p-5 shadow-xl">
-                <div className="flex items-center justify-between gap-3 text-[11px] font-mono text-white/60 tabular-nums">
-                  <span>vs {opponent.name}</span>
-                  <span>1 Set · Tiebreak at 6–6</span>
-                </div>
-
-                <h2
-                  id="match-start-title"
-                  className="mt-1 sm:mt-1.5 text-base sm:text-lg font-semibold tracking-tight text-white"
-                >
-                  {opponent.archetype}
-                </h2>
-
-                <div className="mt-1.5 text-[11px] font-mono text-white/65 tabular-nums">
-                  {opponent.handedness} · {opponent.avgFirstServeMph} mph 1st serve · T{' '}
-                  {opponent.serveTendency.down_the_t}% · Mid {opponent.serveTendency.middle}% · Wide{' '}
-                  {opponent.serveTendency.out_wide}%
-                </div>
-
-                <p className="mt-2 text-xs text-white/75 leading-relaxed">
-                  The computer handles reactions and rallying automatically between your key
-                  moments, where you dictate serves, returns, groundstrokes, and volleys.
-                </p>
-
-                {guideMode && (
-                  <p className="mt-2 text-[11px] font-medium text-[#DCF218]">
-                    Interactive Guide is On — play will pause at key moments to explain controls.
-                  </p>
-                )}
-
-                <div className="mt-3.5 sm:mt-4 flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => beginActivePoint(false)}
-                    className="flex-1 min-h-[44px] px-4 py-2 text-sm font-semibold bg-[#DCF218] text-[#111715] hover:bg-[#cde312] rounded-md transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    Start Set
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowOpponentPicker(true)}
-                    className="min-h-[44px] px-3 py-2 text-xs sm:text-sm font-medium text-white/90 border border-white/20 hover:bg-white/10 rounded-md transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    Opponent
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Interactive In-Game Guide Pause Overlay */}
-          {activeGuideTip !== null && (
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="guide-tip-title"
-              className="absolute inset-0 z-20 bg-[#0D1311]/45 flex items-start sm:items-center justify-center p-2.5 sm:p-4 overflow-y-auto"
-            >
-              <div className="max-w-md w-full bg-[#151E1B]/95 border border-[#DCF218]/45 rounded-lg p-3.5 sm:p-4 shadow-2xl my-auto">
-                <div className="flex items-center justify-between gap-2 text-[10px] sm:text-[11px] font-mono uppercase tracking-[0.08em] text-[#DCF218]">
-                  <span>{GUIDE_TIPS[activeGuideTip].stepLabel}</span>
-                  <button
-                    type="button"
-                    onClick={handleDisableGuideFromModal}
-                    className="text-white/55 hover:text-white normal-case tracking-normal font-sans text-[11px] cursor-pointer"
-                  >
-                    Turn Off Guide
-                  </button>
-                </div>
-                <h2
-                  id="guide-tip-title"
-                  className="mt-1 text-sm sm:text-base font-semibold tracking-tight text-white"
-                >
-                  {GUIDE_TIPS[activeGuideTip].title}
-                </h2>
-                <p className="mt-1.5 text-xs sm:text-[13px] text-white/80 leading-relaxed">
-                  {GUIDE_TIPS[activeGuideTip].body}
-                </p>
-                <button
-                  type="button"
-                  onClick={handleAdvanceGuideTip}
-                  className="mt-3 w-full min-h-[42px] px-4 py-2 text-xs sm:text-sm font-semibold bg-[#DCF218] text-[#111715] hover:bg-[#cde312] rounded-md transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  {GUIDE_TIPS[activeGuideTip].ctaLabel}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Match Over Overlay inside Viewport */}
-          {phase === 'MATCH_OVER' && (
-            <div className="absolute inset-0 bg-[#0D1311]/85 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4">
-              <div className="max-w-sm w-full bg-[#151D1A] border border-white/15 rounded-lg p-4 sm:p-5">
-                <div className="text-xs font-mono text-white/55">
-                  Set Complete · vs {opponent.name}
-                </div>
-                <h2 className="mt-1 text-lg sm:text-xl font-semibold tracking-tight text-white">
-                  {matchWinner === 'player'
-                    ? 'You won the set'
-                    : `${opponent.name} won the set`}
-                </h2>
-                <div className="mt-3 pt-3 border-t border-white/10 grid grid-cols-3 gap-2 sm:gap-3 font-mono tabular-nums">
-                  <div>
-                    <div className="text-[10px] sm:text-[11px] text-white/55">Set Score</div>
-                    <div className="mt-0.5 text-sm sm:text-base font-semibold text-white">
-                      {score.playerGames}–{score.aiGames}
-                      {score.tiebreakScore && (
-                        <span className="text-[11px] text-[#DCF218] ml-1">
-                          ({score.tiebreakScore.player}–{score.tiebreakScore.ai})
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] sm:text-[11px] text-white/55">Key Shots</div>
-                    <div className="mt-0.5 text-sm sm:text-base font-semibold text-[#DCF218]">
-                      {telemetry.userMomentsPlayed}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] sm:text-[11px] text-white/55">Rally Shots</div>
-                    <div className="mt-0.5 text-sm sm:text-base font-semibold text-white">
-                      {telemetry.rallyShots}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mt-4 flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleRestartMatch}
-                    className="flex-1 min-h-[44px] px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold bg-[#DCF218] text-[#111715] hover:bg-[#cde312] rounded-md transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    Play Again
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowOpponentPicker(true)}
-                    className="min-h-[44px] px-3 sm:px-4 py-2 text-xs sm:text-sm font-medium text-white/85 border border-white/20 hover:bg-white/10 rounded-md transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    Opponent
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-          </div>
-        </div>
-
-        {/* Compact Bottom Tactical Control Dock (One-Handed Thumb Pad on Mobile, Full-Width on Desktop) */}
-        <section
-          aria-label="Match Controls"
-          className="w-full shrink-0 bg-[#161E1B] border border-white/10 rounded-xl sm:rounded-lg px-2.5 sm:px-3.5 py-2 sm:py-2.5 flex flex-col justify-between gap-2"
-        >
-          {/* Mobile-Only One-Hand Grip Alignment Selector */}
-          <div className="flex sm:hidden items-center justify-between gap-2 pb-1.5 border-b border-white/[0.06]">
-            <span className="text-[10px] font-medium text-white/50">One-Hand Pad</span>
-            <div
-              role="group"
-              aria-label="One-hand thumb pad alignment"
-              className="flex items-center gap-0.5 bg-black/35 p-0.5 rounded-md"
-            >
-              {(
-                [
-                  { id: 'left' as const, label: 'L' },
-                  { id: 'center' as const, label: 'C' },
-                  { id: 'right' as const, label: 'R' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  aria-pressed={thumbAlign === opt.id}
-                  aria-label={`Align thumb pad ${opt.id}`}
-                  onClick={() => handleSelectThumbAlign(opt.id)}
-                  className={`min-w-[30px] min-h-[26px] px-2 rounded text-[10px] font-mono font-semibold transition-colors touch-manipulation cursor-pointer ${
-                    thumbAlign === opt.id
-                      ? 'bg-[#DCF218] text-[#111715]'
-                      : 'text-white/55 hover:text-white'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Countdown Header Bar */}
-          <div className="space-y-1 sm:space-y-1.5">
-            <div className="flex items-center justify-between gap-2 sm:gap-4">
-              <div className="flex items-center gap-2 sm:gap-3 text-[11px] sm:text-xs min-w-0">
-                <span className="font-semibold text-white truncate">
-                  {phase === 'POINT_CONFIRM' && 'Press Start Set Above'}
-                  {(phase === 'POINT_READY' || phase === 'AI_SERVE_TOSS') &&
-                    `Auto-Play · ${opponent.name} ${serveAttempt === 1 ? '1st' : '2nd'} Serve`}
-                  {phase === 'PLAYER_DICTATE' &&
-                    `Dictate ${dictateShotKind === 'return' ? 'Return' : dictateShotKind === 'volley' ? 'Volley' : 'Shot'}`}
-                  {phase === 'PLAYER_SERVE_CHOOSE' && (
-                    <>
-                      Dictate Serve ·{' '}
-                      <span className={serveAttempt === 2 ? 'text-amber-300' : 'text-[#DCF218]'}>
-                        {serveAttempt === 1 ? '1st Serve' : '2nd Serve'}
-                      </span>
-                    </>
-                  )}
-                  {phase === 'BALL_IN_FLIGHT' && 'Rally in Progress'}
-                  {phase === 'POINT_OVER' && (pointBanner?.title ?? 'Point Complete')}
-                  {phase === 'MATCH_OVER' && 'Set Finished'}
-                </span>
-
-                {(phase === 'PLAYER_SERVE_CHOOSE' || phase === 'PLAYER_DICTATE') && (
-                  <span className="text-white/55 hidden md:inline truncate">
-                    Middle lowers error but gives {opponent.name} a chance to react · Random shot if timer runs out
-                  </span>
-                )}
-              </div>
-
-              {isCountdownPhase ? (
-                <div
-                  className={`font-mono text-xs sm:text-sm font-semibold tabular-nums whitespace-nowrap flex items-center gap-1.5 sm:gap-2 shrink-0 ${
-                    phase === 'PLAYER_SERVE_CHOOSE' ? 'text-[#DCF218]' : 'text-emerald-300'
-                  }`}
-                >
-                  <span>{(countdownMs / 1000).toFixed(1)}s</span>
-                </div>
-              ) : (
-                <div className="hidden sm:block font-mono text-[11px] text-white/45 whitespace-nowrap shrink-0">
-                  {phase === 'POINT_OVER' ? 'Space for next point' : 'Keys 1–3 direction'}
-                </div>
-              )}
-            </div>
-
-            {/* Razor-Thin Depleting Timer Bar */}
-            <div className="h-[3px] w-full bg-white/10 overflow-hidden rounded-xs">
+            <div className="h-[3px] flex-1 bg-white/15 overflow-hidden rounded-xs">
               <div
-                className={`h-full origin-left ${
-                  phase === 'PLAYER_SERVE_CHOOSE'
-                    ? 'bg-[#DCF218]'
-                    : phase === 'PLAYER_DICTATE'
-                      ? 'bg-emerald-400'
-                      : 'bg-white/25'
-                }`}
+                className="h-full origin-left bg-[#DCF218]"
                 style={{
-                  transform: `scaleX(${isCountdownPhase ? countdownRatio : 0})`,
+                  transform: `scaleX(${countdownRatio})`,
                 }}
               />
             </div>
           </div>
+        </div>
+      )}
 
-          {/* Interactive Action Row by Phase — Aligned to One-Hand Thumb Pad on Mobile */}
+      {/* Minimal Floating Bottom Edge Action Only on Point Over */}
+      <footer className="pointer-events-none absolute bottom-0 inset-x-0 z-20 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] sm:pb-3 px-2.5 sm:px-4">
+        {phase === 'POINT_OVER' && pointBanner && (
+          <div className="pointer-events-auto max-w-md mx-auto bg-[#0D1412]/86 backdrop-blur-md border border-white/15 rounded-lg px-3.5 py-2 flex items-center justify-between gap-3 shadow-2xl">
+            <div className="min-w-0 flex-1">
+              <div
+                className={`text-xs sm:text-sm font-semibold truncate ${
+                  pointBanner.winner === 'player' ? 'text-[#DCF218]' : 'text-white'
+                }`}
+              >
+                {pointBanner.winner === 'player' ? 'Point · You' : `Point · ${opponent.name}`} —{' '}
+                {pointBanner.title}
+              </div>
+            </div>
 
-          {/* User Serve Dictation Row */}
-          {phase === 'PLAYER_SERVE_CHOOSE' && (
-            <div className={thumbPadAlignClass}>
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 sm:gap-2">
-                {renderComputerSpeedDisplay()}
+            <button
+              type="button"
+              {...makeInstantPress(() => beginActivePoint(false), true)}
+              className="min-h-[40px] px-4 text-xs sm:text-sm font-semibold bg-[#DCF218] text-[#111715] hover:bg-[#cde312] active:scale-[0.97] rounded-md transition-[colors,transform] duration-75 touch-manipulation whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Next Point
+            </button>
+          </div>
+        )}
+      </footer>
 
-                <div className="grid grid-cols-3 gap-1.5 sm:gap-2 flex-1">
-                  {spatialServeZones.map((zone, idx) => {
-                    const info = getServeVisualDirection(zone, courtSide, true);
-                    const err = getShotErrorChance('serve', tactic, zone);
-                    return (
-                      <button
-                        key={zone}
-                        type="button"
-                        disabled={activeGuideTip !== null}
-                        onMouseEnter={() => setHoverServeZone(zone)}
-                        onMouseLeave={() => setHoverServeZone(null)}
-                        {...makeInstantPress(() => handlePlayerServe(zone), activeGuideTip === null)}
-                        className="min-h-[64px] sm:min-h-0 sm:h-11 px-1.5 sm:px-3 py-1.5 sm:py-0 rounded-lg sm:rounded-md border border-white/25 bg-[#1F2C27] hover:bg-[#DCF218] hover:text-[#111715] active:bg-[#DCF218] active:text-[#111715] active:scale-[0.95] hover:border-[#DCF218] disabled:opacity-50 text-white flex flex-col sm:flex-row items-center justify-center sm:justify-between gap-0.5 sm:gap-2 transition-[colors,transform] duration-75 touch-manipulation whitespace-nowrap cursor-pointer"
-                      >
-                        <span className="sm:hidden text-lg leading-none" aria-hidden="true">
-                          {info.arrow}
-                        </span>
-                        <div className="text-center sm:text-left min-w-0">
-                          <div className="text-[11px] sm:text-sm font-semibold truncate">
-                            <span className="hidden sm:inline">{info.arrow} </span>
-                            {info.label === 'Middle' ? (
-                              <>
-                                <span className="sm:hidden">Mid</span>
-                                <span className="hidden sm:inline">Middle</span>
-                              </>
-                            ) : (
-                              info.label
-                            )}
-                          </div>
-                          <div className="font-mono text-[10px] opacity-80 tabular-nums truncate">
-                            {err.errorPct}% fault
-                            <span className="hidden sm:inline">
-                              {' '}
-                              · {err.isMiddle ? 'Opponent can react' : 'Corner'}
-                            </span>
-                          </div>
-                        </div>
-                        <span className="hidden sm:inline font-mono text-[11px] opacity-60">
-                          [{idx + 1}]
-                        </span>
-                      </button>
-                    );
-                  })}
+      {/* Initial Match Start Overlay (only at the start of the set) */}
+      {phase === 'POINT_CONFIRM' && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="match-start-title"
+          className="absolute inset-0 z-30 bg-[#0D1311]/55 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4"
+        >
+          <div className="max-w-sm w-full bg-[#151E1B]/95 border border-white/15 rounded-lg p-4 sm:p-5 shadow-2xl">
+            <div className="flex items-center justify-between gap-3 text-[11px] font-mono text-white/60 tabular-nums">
+              <span>vs {opponent.name}</span>
+              <span>Tiebreaker · First to 7 (Win by 2)</span>
+            </div>
+
+            <h2
+              id="match-start-title"
+              className="mt-1 sm:mt-1.5 text-base sm:text-lg font-semibold tracking-tight text-white"
+            >
+              {opponent.archetype}
+            </h2>
+
+            <p className="mt-2 text-xs text-white/75 leading-relaxed">
+              Standard tennis tiebreak: 1st server serves 1 point, then players alternate every 2
+              points. Tap any highlighted court section to direct your shot.
+            </p>
+
+            {guideMode && (
+              <p className="mt-2 text-[11px] font-medium text-[#DCF218]">
+                Interactive Guide is On — play will pause at key moments to explain controls.
+              </p>
+            )}
+
+            <div className="mt-3.5 sm:mt-4 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => beginActivePoint(false)}
+                className="flex-1 min-h-[44px] px-4 py-2 text-sm font-semibold bg-[#DCF218] text-[#111715] hover:bg-[#cde312] rounded-md transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Start Tiebreak
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowOpponentPicker(true)}
+                className="min-h-[44px] px-3 py-2 text-xs sm:text-sm font-medium text-white/90 border border-white/20 hover:bg-white/10 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Opponent
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Interactive In-Game Guide Pause Overlay */}
+      {activeGuideTip !== null && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="guide-tip-title"
+          className="absolute inset-0 z-40 bg-[#0D1311]/45 flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+        >
+          <div className="max-w-md w-full bg-[#151E1B]/95 border border-[#DCF218]/45 rounded-lg p-3.5 sm:p-4 shadow-2xl my-auto">
+            <div className="flex items-center justify-between gap-2 text-[10px] sm:text-[11px] font-mono uppercase tracking-[0.08em] text-[#DCF218]">
+              <span>{GUIDE_TIPS[activeGuideTip].stepLabel}</span>
+              <button
+                type="button"
+                onClick={handleDisableGuideFromModal}
+                className="text-white/55 hover:text-white normal-case tracking-normal font-sans text-[11px] cursor-pointer"
+              >
+                Turn Off Guide
+              </button>
+            </div>
+            <h2
+              id="guide-tip-title"
+              className="mt-1 text-sm sm:text-base font-semibold tracking-tight text-white"
+            >
+              {GUIDE_TIPS[activeGuideTip].title}
+            </h2>
+            <p className="mt-1.5 text-xs sm:text-[13px] text-white/80 leading-relaxed">
+              {GUIDE_TIPS[activeGuideTip].body}
+            </p>
+            <button
+              type="button"
+              onClick={handleAdvanceGuideTip}
+              className="mt-3 w-full min-h-[42px] px-4 py-2 text-xs sm:text-sm font-semibold bg-[#DCF218] text-[#111715] hover:bg-[#cde312] rounded-md transition-colors whitespace-nowrap cursor-pointer"
+            >
+              {GUIDE_TIPS[activeGuideTip].ctaLabel}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Match Over Overlay inside Viewport */}
+      {phase === 'MATCH_OVER' && (
+        <div className="absolute inset-0 z-30 bg-[#0D1311]/75 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4">
+          <div className="max-w-sm w-full bg-[#151D1A]/95 border border-white/15 rounded-lg p-4 sm:p-5 shadow-2xl">
+            <div className="text-xs font-mono text-white/55">
+              Tiebreaker Complete · vs {opponent.name}
+            </div>
+            <h2 className="mt-1 text-lg sm:text-xl font-semibold tracking-tight text-white">
+              {matchWinner === 'player'
+                ? 'You won the tiebreaker'
+                : `${opponent.name} won the tiebreaker`}
+            </h2>
+            <div className="mt-3 pt-3 border-t border-white/10 grid grid-cols-3 gap-2 sm:gap-3 font-mono tabular-nums">
+              <div>
+                <div className="text-[10px] sm:text-[11px] text-white/55">Tiebreak</div>
+                <div className="mt-0.5 text-sm sm:text-base font-semibold text-[#DCF218]">
+                  {score.tiebreakScore
+                    ? `${score.tiebreakScore.player}–${score.tiebreakScore.ai}`
+                    : `${score.playerPoints}–${score.aiPoints}`}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] sm:text-[11px] text-white/55">Key Shots</div>
+                <div className="mt-0.5 text-sm sm:text-base font-semibold text-white">
+                  {telemetry.userMomentsPlayed}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] sm:text-[11px] text-white/55">Rally Shots</div>
+                <div className="mt-0.5 text-sm sm:text-base font-semibold text-white">
+                  {telemetry.rallyShots}
                 </div>
               </div>
             </div>
-          )}
 
-          {/* User Groundstroke / Return / Volley Dictation Active Row */}
-          {phase === 'PLAYER_DICTATE' && (
-            <div className={thumbPadAlignClass}>
-              <div className="flex flex-col md:flex-row items-stretch md:items-center gap-1.5 sm:gap-2">
-                {renderComputerSpeedDisplay()}
-
-                <div className="grid grid-cols-3 gap-1.5 sm:gap-2 flex-1">
-                  {dictateDirections.map((dir, idx) => {
-                    const info = getShotVisualDirection(dir, dictateStrikeX, false, 'Right-handed');
-                    const err = getShotErrorChance(
-                      dictateShotKind,
-                      tactic,
-                      dir,
-                      dictateShotKind === 'return' ? returnPosition : undefined
-                    );
-                    return (
-                      <button
-                        key={dir}
-                        type="button"
-                        disabled={activeGuideTip !== null}
-                        onMouseEnter={() => setHoverDirection(dir)}
-                        onMouseLeave={() => setHoverDirection(null)}
-                        {...makeInstantPress(() => handleDictateShot(dir), activeGuideTip === null)}
-                        className="min-h-[64px] sm:min-h-0 sm:h-11 px-1.5 sm:px-3 py-1.5 sm:py-0 rounded-lg sm:rounded-md border border-emerald-400/65 bg-[#1D2D27] hover:bg-[#DCF218] hover:text-[#111715] active:bg-[#DCF218] active:text-[#111715] active:scale-[0.95] hover:border-[#DCF218] disabled:opacity-50 text-white flex flex-col sm:flex-row items-center justify-center sm:justify-between gap-0.5 sm:gap-2 transition-[colors,transform] duration-75 touch-manipulation whitespace-nowrap cursor-pointer"
-                      >
-                        <span className="sm:hidden text-lg leading-none" aria-hidden="true">
-                          {info.arrow}
-                        </span>
-                        <div className="text-center sm:text-left min-w-0">
-                          <div className="text-[11px] sm:text-sm font-semibold truncate">
-                            <span className="hidden sm:inline">{info.arrow} </span>
-                            {info.label === 'Middle' ? (
-                              <>
-                                <span className="sm:hidden">Mid</span>
-                                <span className="hidden sm:inline">Middle</span>
-                              </>
-                            ) : (
-                              info.label
-                            )}
-                          </div>
-                          <div className="font-mono text-[10px] opacity-80 tabular-nums truncate">
-                            {err.errorPct}% err
-                            <span className="hidden sm:inline">
-                              {' '}
-                              · {err.isMiddle ? 'Opponent can react' : 'Corner'}
-                            </span>
-                          </div>
-                        </div>
-                        <span className="hidden sm:inline font-mono text-[11px] opacity-60">
-                          [{idx + 1}]
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+            <div className="mt-4 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleRestartMatch}
+                className="flex-1 min-h-[44px] px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold bg-[#DCF218] text-[#111715] hover:bg-[#cde312] rounded-md transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Play Again
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowOpponentPicker(true)}
+                className="min-h-[44px] px-3 sm:px-4 py-2 text-xs sm:text-sm font-medium text-white/85 border border-white/20 hover:bg-white/10 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Opponent
+              </button>
             </div>
-          )}
-
-          {/* Auto-Play / Match Start Calm Status Strip */}
-          {(phase === 'POINT_CONFIRM' || isAutoPlayingPhase) && (
-            <div className="min-h-[44px] sm:h-11 flex items-center justify-between px-2.5 sm:px-3.5 rounded-md border border-white/10 bg-white/[0.02] text-[11px] sm:text-xs text-white/60 min-w-0 gap-2">
-              <span className="truncate">
-                {phase === 'POINT_CONFIRM'
-                  ? 'Tap Start Set above or switch opponents'
-                  : 'Rally playing automatically'}
-              </span>
-              <span className="font-mono text-[10px] sm:text-xs tabular-nums truncate max-w-[58%] sm:max-w-[52%] text-white/75">
-                {lastShotReadout}
-              </span>
-            </div>
-          )}
-
-          {/* Point Over Row (Next Point button docked inside one-hand thumb pad on mobile) */}
-          {phase === 'POINT_OVER' && pointBanner && (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-2.5">
-              <div className="min-w-0 flex-1">
-                <div
-                  className={`text-xs sm:text-sm font-semibold truncate ${
-                    pointBanner.winner === 'player' ? 'text-[#DCF218]' : 'text-white'
-                  }`}
-                >
-                  {pointBanner.winner === 'player' ? 'Point · You' : `Point · ${opponent.name}`} —{' '}
-                  {pointBanner.title}
-                </div>
-                <div className="mt-0.5 text-[10px] sm:text-[11px] font-mono text-white/65 tabular-nums truncate">
-                  {pointBanner.detail}
-                </div>
-              </div>
-
-              <div className={`${thumbPadAlignClass} sm:w-auto`}>
-                <button
-                  type="button"
-                  {...makeInstantPress(() => beginActivePoint(false), true)}
-                  className="w-full sm:w-auto min-h-[48px] sm:min-h-0 sm:h-11 px-4 text-xs sm:text-sm font-semibold bg-[#DCF218] text-[#111715] hover:bg-[#cde312] active:scale-[0.97] rounded-lg sm:rounded-md transition-[colors,transform] duration-75 touch-manipulation whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Next Point
-                </button>
-              </div>
-            </div>
-          )}
-
-          {phase === 'MATCH_OVER' && (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-white/60">
-              <span className="truncate">Set complete — play again or switch opponent</span>
-              <div className={`${thumbPadAlignClass} sm:w-auto`}>
-                <button
-                  type="button"
-                  onClick={handleRestartMatch}
-                  className="w-full sm:w-auto min-h-[46px] sm:min-h-[40px] px-4 sm:px-2 bg-[#DCF218] sm:bg-transparent text-[#111715] sm:text-[#DCF218] sm:hover:underline font-semibold sm:font-medium rounded-lg sm:rounded-none whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
-                >
-                  New Set
-                </button>
-              </div>
-            </div>
-          )}
-        </section>
-      </main>
+          </div>
+        </div>
+      )}
 
       {/* In-Game Opponent Picker Modal */}
       {showOpponentPicker && (
@@ -4174,17 +4528,31 @@ export function MatchView({
                   Select Opponent
                 </h2>
                 <p className="mt-0.5 text-xs text-white/60">
-                  Switching opponents starts a fresh set against their scouting tendencies.
+                  Switching opponents starts a fresh tiebreaker against their scouting tendencies.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowOpponentPicker(false)}
-                aria-label="Close opponent selector"
-                className="p-2 -m-1 text-white/60 hover:text-white transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                {onOpenHallway && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowOpponentPicker(false);
+                      onOpenHallway();
+                    }}
+                    className="min-h-[34px] px-2.5 py-1.5 text-xs font-semibold text-[#DCF218] border border-[#DCF218]/35 hover:bg-[#DCF218]/10 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Hallway of Champions
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowOpponentPicker(false)}
+                  aria-label="Close opponent selector"
+                  className="p-2 -m-1 text-white/60 hover:text-white transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto divide-y divide-white/10">

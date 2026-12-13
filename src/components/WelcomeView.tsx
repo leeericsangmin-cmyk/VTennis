@@ -3,6 +3,7 @@ import {
   ArrowRight,
   BookOpen,
   CheckCircle2,
+  Compass,
   Download,
   MoreVertical,
   PlusSquare,
@@ -16,6 +17,7 @@ import { usePWAInstall } from '../hooks/usePWAInstall';
 interface WelcomeViewProps {
   onSelectNewcomer: () => void;
   onSelectTennisLover: () => void;
+  onOpenGuide: () => void;
 }
 
 type GuidePlatform = 'ios' | 'android' | 'desktop';
@@ -29,7 +31,11 @@ function detectDefaultPlatform(isIOS: boolean): GuidePlatform {
   return 'desktop';
 }
 
-export function WelcomeView({ onSelectNewcomer, onSelectTennisLover }: WelcomeViewProps) {
+export function WelcomeView({
+  onSelectNewcomer,
+  onSelectTennisLover,
+  onOpenGuide,
+}: WelcomeViewProps) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [showLegalModal, setShowLegalModal] = useState(false);
@@ -57,45 +63,77 @@ export function WelcomeView({ onSelectNewcomer, onSelectTennisLover }: WelcomeVi
 
   return (
     <div className="min-h-dvh bg-[#F6F6F3] text-[#141816] flex flex-col items-center justify-center px-5 py-8 pt-safe pb-safe">
-      <main className="w-full max-w-[340px] flex flex-col items-center text-center gap-8 sm:gap-10">
+      <main className="w-full max-w-[400px] flex flex-col items-center text-center gap-7 sm:gap-9">
         {/* Centered App Name */}
-        <div className="flex flex-col items-center gap-3">
+        <div className="flex flex-col items-center gap-2.5">
           <h1 className="text-4xl sm:text-5xl font-bold tracking-tight text-[#141816]">
             VTennis
           </h1>
           <div className="w-10 h-[2px] bg-[#1E4D3B]" aria-hidden="true" />
+          <p className="text-xs sm:text-[13px] text-[#56605B]">
+            First-person tiebreaker tennis · Offline ready
+          </p>
         </div>
 
-        {/* Three Clean Action Buttons */}
-        <div className="w-full flex flex-col gap-3">
-          {/* Start the Game -> Match Quick Guide */}
-          <button
-            type="button"
-            onClick={onSelectTennisLover}
-            className="w-full min-h-[50px] px-5 py-3 rounded-lg bg-[#1E4D3B] hover:bg-[#173D2E] active:bg-[#133226] text-white text-sm sm:text-[15px] font-semibold transition-colors inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
-          >
-            <span>Start the Game</span>
-            <ArrowRight className="w-4 h-4 text-[#DCF218]" />
-          </button>
+        {/* Newcomer & Tennis Lover Section */}
+        <section aria-label="Choose your entry" className="w-full flex flex-col gap-3 text-left">
+          <div className="text-xs font-medium text-[#5A645F] text-center">
+            Choose how you want to step onto the court
+          </div>
 
-          {/* Learn the App Guide */}
+          {/* Newcomer -> Straight into Tiebreaker Gameplay */}
           <button
             type="button"
             onClick={onSelectNewcomer}
-            className="w-full min-h-[48px] px-5 py-3 rounded-lg bg-white hover:bg-[#F0F2EE] active:bg-[#E7EBE4] text-[#141816] border border-neutral-300/90 text-sm sm:text-[15px] font-medium transition-colors inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+            className="w-full min-h-[68px] px-4 py-3.5 rounded-xl bg-[#1E4D3B] hover:bg-[#173D2E] active:bg-[#133226] text-white transition-colors flex items-center justify-between gap-3 cursor-pointer"
           >
-            <BookOpen className="w-4 h-4 text-[#1E4D3B]" />
-            <span>Learn the App Guide</span>
+            <div className="min-w-0">
+              <div className="text-sm sm:text-[15px] font-semibold tracking-tight text-white">
+                Newcomer
+              </div>
+              <div className="mt-0.5 text-xs text-white/75 leading-snug">
+                Jump straight into a quick tiebreaker match
+              </div>
+            </div>
+            <ArrowRight className="w-4 h-4 text-[#DCF218] shrink-0" />
           </button>
 
-          {/* How to Install as PWA Guide */}
+          {/* Tennis Lover -> First-Person Hallway of Champions */}
+          <button
+            type="button"
+            onClick={onSelectTennisLover}
+            className="w-full min-h-[68px] px-4 py-3.5 rounded-xl bg-[#141B18] hover:bg-[#1B2521] active:bg-[#0F1512] text-white border border-[#2B3A33] transition-colors flex items-center justify-between gap-3 cursor-pointer"
+          >
+            <div className="min-w-0">
+              <div className="text-sm sm:text-[15px] font-semibold tracking-tight text-white">
+                Tennis Lover
+              </div>
+              <div className="mt-0.5 text-xs text-[#D8C284] leading-snug">
+                Walk the Hallway of Champions, gear tables &amp; selfies
+              </div>
+            </div>
+            <Compass className="w-4 h-4 text-[#DCF218] shrink-0" />
+          </button>
+        </section>
+
+        {/* Clean Secondary Utilities */}
+        <div className="w-full pt-4 border-t border-neutral-300/70 grid grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={onOpenGuide}
+            className="min-h-[44px] px-3 py-2.5 rounded-lg bg-white hover:bg-[#F0F2EE] active:bg-[#E7EBE4] text-[#141816] border border-neutral-300/90 text-xs sm:text-[13px] font-medium transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-[#1E4D3B] shrink-0" />
+            <span>App Guide</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setShowInstallGuide(true)}
-            className="w-full min-h-[48px] px-5 py-3 rounded-lg bg-transparent hover:bg-[#ECEEE9] active:bg-[#E4E7E0] text-[#3A423E] border border-neutral-300/80 text-sm sm:text-[15px] font-medium transition-colors inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+            className="min-h-[44px] px-3 py-2.5 rounded-lg bg-transparent hover:bg-[#ECEEE9] active:bg-[#E4E7E0] text-[#3A423E] border border-neutral-300/80 text-xs sm:text-[13px] font-medium transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
-            <Smartphone className="w-4 h-4 text-[#1E4D3B]" />
-            <span>How to Install as PWA</span>
+            <Smartphone className="w-3.5 h-3.5 text-[#1E4D3B] shrink-0" />
+            <span>Install PWA</span>
           </button>
         </div>
 

@@ -84,18 +84,12 @@ export function applyPointWon(
     if (playerPoints >= 7 && playerPoints - aiPoints >= 2) {
       tiebreakScore = { player: playerPoints, ai: aiPoints };
       playerGames += 1;
-      playerPoints = 0;
-      aiPoints = 0;
-      isTiebreak = false;
       gameEnded = true;
       matchEnded = true;
       matchWinner = 'player';
     } else if (aiPoints >= 7 && aiPoints - playerPoints >= 2) {
       tiebreakScore = { player: playerPoints, ai: aiPoints };
       aiGames += 1;
-      playerPoints = 0;
-      aiPoints = 0;
-      isTiebreak = false;
       gameEnded = true;
       matchEnded = true;
       matchWinner = 'ai';
