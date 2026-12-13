@@ -769,10 +769,23 @@ function buildKit(seed: ChampionSeed, idx: number): ChampionKitStyle {
 }
 
 /**
+ * Interleave men and women champions evenly so viewers walking the Hall of Champions
+ * experience both men's and women's legends side by side from the very start.
+ */
+const MEN_CHAMPION_SEEDS = CHAMPION_SEEDS.filter((seed) => seed[1] === 'M');
+const WOMEN_CHAMPION_SEEDS = CHAMPION_SEEDS.filter((seed) => seed[1] === 'W');
+const INTERLEAVED_CHAMPION_SEEDS: ChampionSeed[] = [];
+const maxSeedCount = Math.max(MEN_CHAMPION_SEEDS.length, WOMEN_CHAMPION_SEEDS.length);
+for (let i = 0; i < maxSeedCount; i += 1) {
+  if (i < MEN_CHAMPION_SEEDS.length) INTERLEAVED_CHAMPION_SEEDS.push(MEN_CHAMPION_SEEDS[i]);
+  if (i < WOMEN_CHAMPION_SEEDS.length) INTERLEAVED_CHAMPION_SEEDS.push(WOMEN_CHAMPION_SEEDS[i]);
+}
+
+/**
  * Full 200-legend Hallway of Champions roster with historically grounded surfaces,
  * handedness, animated signature motions, logo-free iconic gear, and signature color racquets.
  */
-export const HALLWAY_CHAMPIONS: HallwayChampion[] = CHAMPION_SEEDS.map((seed, index) => {
+export const HALLWAY_CHAMPIONS: HallwayChampion[] = INTERLEAVED_CHAMPION_SEEDS.map((seed, index) => {
   const [name, gender, era, surface, hand, move, opponentId, , , racketTheme] = seed;
   return {
     id: slugifyName(name),

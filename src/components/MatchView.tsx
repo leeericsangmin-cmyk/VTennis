@@ -357,7 +357,6 @@ export function MatchView({
   const [showOpponentPicker, setShowOpponentPicker] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
   const [showNewcomerExitModal, setShowNewcomerExitModal] = useState(false);
-  const [earlyTipsDismissed, setEarlyTipsDismissed] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [recordedClip, setRecordedClip] = useState<RecordedGameplayClip | null>(null);
@@ -369,6 +368,7 @@ export function MatchView({
   const hasShownNewcomerExitRef = useRef(false);
   const hasFinishedFirstGameRef = useRef(false);
   const autoStartedRef = useRef(false);
+  const boxGuideRef = useRef<HTMLDivElement | null>(null);
 
   const [countdownMs, setCountdownMs] = useState(0);
   const [countdownTotalMs, setCountdownTotalMs] = useState(DECISION_WINDOW_MS);
@@ -2398,8 +2398,8 @@ export function MatchView({
     setHoverServeZone(null);
     setCountdownMs(0);
 
-    setStatusHeadline('Ready to begin tiebreaker — first to 7, win by 2');
-    setLastShotReadout(`vs ${opponent.name} · Tiebreaker (First to 7, Win by 2)`);
+    setStatusHeadline('Ready to begin match');
+    setLastShotReadout(`vs ${opponent.name}`);
     setPhaseSafe('POINT_CONFIRM');
   }, [clearSecondServeTimeout, opponent.name, setPhaseSafe]);
 
@@ -3925,6 +3925,39 @@ export function MatchView({
           lastRenderStateRef.current = renderState;
           renderCourtFrame(ctx, w, h, renderState);
 
+          // Anchor the Tap-the-Box guide popup directly above the actual highlighted court boxes
+          const guideEl = boxGuideRef.current;
+          if (guideEl) {
+            const ptsPlayed = scoreRef.current.playerPoints + scoreRef.current.aiPoints;
+            if (
+              (curPhase === 'PLAYER_SERVE_CHOOSE' || curPhase === 'PLAYER_DICTATE') &&
+              ptsPlayed < 5
+            ) {
+              const zones = computeInteractiveCourtZones(w, h, renderState);
+              if (zones.length > 0) {
+                let minX = Infinity;
+                let maxX = -Infinity;
+                let minY = Infinity;
+                for (const zone of zones) {
+                  for (const pt of zone.polygon) {
+                    if (pt.x < minX) minX = pt.x;
+                    if (pt.x > maxX) maxX = pt.x;
+                    if (pt.y < minY) minY = pt.y;
+                  }
+                }
+                if (Number.isFinite(minY) && Number.isFinite(minX) && Number.isFinite(maxX)) {
+                  const anchorX = Math.max(120, Math.min(w - 120, (minX + maxX) * 0.5));
+                  const anchorY = Math.max(92, minY - 10);
+                  guideEl.style.left = `${anchorX.toFixed(1)}px`;
+                  guideEl.style.top = `${anchorY.toFixed(1)}px`;
+                  guideEl.style.opacity = '1';
+                }
+              }
+            } else {
+              guideEl.style.opacity = '0';
+            }
+          }
+
           // Throttle gameplay video capture to 30fps so encoding stays light and crash-free on mobile
           if (
             recorderRef.current?.isRecording() &&
@@ -4082,26 +4115,13 @@ export function MatchView({
 
   const isCountdownPhase = phase === 'PLAYER_DICTATE' || phase === 'PLAYER_SERVE_CHOOSE';
   const totalPointsPlayed = score.playerPoints + score.aiPoints;
-  const showEarlyInstruction =
-    !earlyTipsDismissed &&
-    totalPointsPlayed < 3 &&
+  const showBoxGuide =
+    isCountdownPhase &&
+    totalPointsPlayed < 5 &&
     activeGuideTip === null &&
     !showOpponentPicker &&
     !showShareModal &&
-    !showNewcomerExitModal &&
-    phase !== 'POINT_CONFIRM' &&
-    phase !== 'MATCH_OVER';
-
-  const earlyInstructionText =
-    phase === 'PLAYER_SERVE_CHOOSE'
-      ? 'Tap any highlighted service box to serve — brighter glow is safest.'
-      : phase === 'PLAYER_DICTATE'
-        ? 'Tap any highlighted section of the court to send the ball — brighter glow has the lowest risk.'
-        : phase === 'POINT_OVER'
-          ? 'Tap the court or Next Point to continue. First to 7 points (win by 2) wins.'
-          : phase === 'POINT_READY' || phase === 'AI_SERVE_TOSS'
-            ? 'Watch the serve — your player moves automatically until the court highlights for your shot.'
-            : 'Follow the rally — when sections of the court light up, tap where you want to send the ball.';
+    !showNewcomerExitModal;
 
   return (
     <div
@@ -4465,30 +4485,30 @@ export function MatchView({
         </div>
       )}
 
-      {/* Minimal Floating Bottom Edge: First-Few-Points Live Instruction + Point Over Action */}
-      <footer className="pointer-events-none absolute bottom-0 inset-x-0 z-20 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] sm:pb-3 px-2.5 sm:px-4 flex flex-col gap-2">
-        {showEarlyInstruction && (
-          <div className="max-w-lg mx-auto w-full flex justify-center">
-            <div className="bg-[#0D1412]/84 backdrop-blur-md border border-[#DCF218]/35 rounded-lg px-3 py-2 shadow-xl flex items-center gap-2.5 max-w-full">
-              <span
-                className="w-1.5 h-1.5 rounded-full bg-[#DCF218] shrink-0"
-                aria-hidden="true"
-              />
-              <p className="text-[11px] sm:text-xs font-medium text-white/95 leading-snug">
-                {earlyInstructionText}
-              </p>
-              <button
-                type="button"
-                onClick={() => setEarlyTipsDismissed(true)}
-                aria-label="Hide gameplay instructions"
-                className="pointer-events-auto p-1 -m-0.5 text-white/50 hover:text-white transition-colors shrink-0 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
+      {/* Direct Above-Box Tap Guide Popup (First 5 Points Only) */}
+      {showBoxGuide && (
+        <div
+          ref={boxGuideRef}
+          aria-live="polite"
+          style={{ left: '50%', top: '42%', opacity: 0, transform: 'translate(-50%, -100%)' }}
+          className="pointer-events-none absolute z-20 transition-opacity duration-150"
+        >
+          <div className="relative bg-[#111916]/94 backdrop-blur-md border border-[#DCF218]/65 rounded-lg px-3.5 py-2 shadow-2xl whitespace-nowrap">
+            <p className="text-xs sm:text-[13px] font-semibold tracking-tight text-white">
+              {phase === 'PLAYER_SERVE_CHOOSE'
+                ? 'Tap a highlighted box to aim your serve'
+                : 'Tap a highlighted box to direct the ball'}
+            </p>
+            <span
+              aria-hidden="true"
+              className="absolute left-1/2 -bottom-[6px] -translate-x-1/2 w-2.5 h-2.5 rotate-45 bg-[#111916] border-r border-b border-[#DCF218]/65"
+            />
           </div>
-        )}
+        </div>
+      )}
 
+      {/* Minimal Floating Bottom Edge Action Only on Point Over */}
+      <footer className="pointer-events-none absolute bottom-0 inset-x-0 z-20 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] sm:pb-3 px-2.5 sm:px-4">
         {phase === 'POINT_OVER' && pointBanner && (
           <div className="pointer-events-auto max-w-md mx-auto w-full bg-[#0D1412]/86 backdrop-blur-md border border-white/15 rounded-lg px-3.5 py-2 flex items-center justify-between gap-3 shadow-2xl">
             <div className="min-w-0 flex-1">
@@ -4524,7 +4544,7 @@ export function MatchView({
           <div className="max-w-sm w-full bg-[#151E1B]/95 border border-white/15 rounded-lg p-4 sm:p-5 shadow-2xl">
             <div className="flex items-center justify-between gap-3 text-[11px] font-mono text-white/60 tabular-nums">
               <span>vs {opponent.name}</span>
-              <span>Tiebreaker · First to 7 (Win by 2)</span>
+              <span>Tiebreaker</span>
             </div>
 
             <h2
@@ -4535,8 +4555,7 @@ export function MatchView({
             </h2>
 
             <p className="mt-2 text-xs text-white/75 leading-relaxed">
-              Standard tennis tiebreak: 1st server serves 1 point, then players alternate every 2
-              points. Tap any highlighted court section to direct your shot.
+              Tap any highlighted box on the court to direct the ball.
             </p>
 
             {selectedRacquet && (
