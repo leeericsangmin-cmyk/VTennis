@@ -17,6 +17,7 @@ import {
   Focus,
   LayoutGrid,
   MoreHorizontal,
+  Palette,
   RotateCcw,
   Share2,
   Square,
@@ -105,6 +106,7 @@ interface MatchViewProps {
   onSelectOpponent: (opponent: AIOpponentProfile) => void;
   selectedRacquet?: HallRacquet | null;
   isNewcomer?: boolean;
+  autoStart?: boolean;
   initialGuideMode?: boolean;
   backLabel?: string;
   onBack: () => void;
@@ -336,6 +338,7 @@ export function MatchView({
   onSelectOpponent,
   selectedRacquet = null,
   isNewcomer = false,
+  autoStart = false,
   initialGuideMode = false,
   backLabel = 'Home',
   onBack,
@@ -353,6 +356,8 @@ export function MatchView({
   const [showCompactMenu, setShowCompactMenu] = useState(false);
   const [showOpponentPicker, setShowOpponentPicker] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
+  const [showNewcomerExitModal, setShowNewcomerExitModal] = useState(false);
+  const [earlyTipsDismissed, setEarlyTipsDismissed] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [recordedClip, setRecordedClip] = useState<RecordedGameplayClip | null>(null);
@@ -361,6 +366,9 @@ export function MatchView({
   const [guideMode, setGuideMode] = useState<boolean>(initialGuideMode);
   const [activeGuideTip, setActiveGuideTip] = useState<GuideTipId | null>(null);
   const [canvasCursorPointer, setCanvasCursorPointer] = useState(false);
+  const hasShownNewcomerExitRef = useRef(false);
+  const hasFinishedFirstGameRef = useRef(false);
+  const autoStartedRef = useRef(false);
 
   const [countdownMs, setCountdownMs] = useState(0);
   const [countdownTotalMs, setCountdownTotalMs] = useState(DECISION_WINDOW_MS);
@@ -632,8 +640,30 @@ export function MatchView({
   }, [selectedRacquet]);
 
   useEffect(() => {
-    isOverlayPausedRef.current = activeGuideTip !== null || showOpponentPicker || showShareModal;
-  }, [activeGuideTip, showOpponentPicker, showShareModal]);
+    isOverlayPausedRef.current =
+      activeGuideTip !== null || showOpponentPicker || showShareModal || showNewcomerExitModal;
+  }, [activeGuideTip, showNewcomerExitModal, showOpponentPicker, showShareModal]);
+
+  useEffect(() => {
+    if (phase === 'MATCH_OVER') {
+      hasFinishedFirstGameRef.current = true;
+    }
+  }, [phase]);
+
+  const handleAttemptBack = useCallback(() => {
+    setShowCompactMenu(false);
+    if (
+      isNewcomer &&
+      !hasFinishedFirstGameRef.current &&
+      !hasShownNewcomerExitRef.current &&
+      (onOpenHallOfRacquets || onOpenHallway)
+    ) {
+      hasShownNewcomerExitRef.current = true;
+      setShowNewcomerExitModal(true);
+      return;
+    }
+    onBack();
+  }, [isNewcomer, onBack, onOpenHallOfRacquets, onOpenHallway]);
 
   const handleToggleGuideMode = useCallback(() => {
     setGuideMode((prev) => {
@@ -667,7 +697,15 @@ export function MatchView({
 
   // Automatically trigger contextual Guide pause cards at live moments during gameplay
   useEffect(() => {
-    if (!guideMode || showOpponentPicker || showShareModal || activeGuideTip !== null) return;
+    if (
+      !guideMode ||
+      showOpponentPicker ||
+      showShareModal ||
+      showNewcomerExitModal ||
+      activeGuideTip !== null
+    ) {
+      return;
+    }
 
     if (phase === 'PLAYER_DICTATE' || phase === 'PLAYER_SERVE_CHOOSE') {
       if (!shownGuideTipsRef.current.has('dictate_decision')) {
@@ -692,7 +730,7 @@ export function MatchView({
       }, 220);
       return () => window.clearTimeout(timer);
     }
-  }, [activeGuideTip, guideMode, phase, showOpponentPicker, showShareModal]);
+  }, [activeGuideTip, guideMode, phase, showNewcomerExitModal, showOpponentPicker, showShareModal]);
 
   const selectCameraMode = useCallback((next: CameraMode) => {
     cameraModeRef.current = next;
@@ -2420,7 +2458,11 @@ export function MatchView({
       rallyShots: 0,
     });
     prepareMatchStartScreen();
-  }, [opponent, prepareMatchStartScreen]);
+    if (autoStart && !autoStartedRef.current) {
+      autoStartedRef.current = true;
+      beginActivePoint(false);
+    }
+  }, [autoStart, beginActivePoint, opponent, prepareMatchStartScreen]);
 
   const handleRestartMatch = useCallback(() => {
     const fresh = createInitialScore();
@@ -2873,6 +2915,13 @@ export function MatchView({
         return;
       }
 
+      if (showNewcomerExitModal) {
+        if (e.key === 'Escape') {
+          setShowNewcomerExitModal(false);
+        }
+        return;
+      }
+
       if (showOpponentPicker) {
         if (e.key === 'Escape') {
           setShowOpponentPicker(false);
@@ -2939,6 +2988,7 @@ export function MatchView({
     handleAdvanceGuideTip,
     handleDictateShot,
     handlePlayerServe,
+    showNewcomerExitModal,
     showOpponentPicker,
     showShareModal,
   ]);
@@ -3963,7 +4013,14 @@ export function MatchView({
   const handleCanvasPointerDown = useCallback(
     (e: ReactPointerEvent<HTMLCanvasElement>) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
-      if (activeGuideTip !== null || showOpponentPicker || showShareModal) return;
+      if (
+        activeGuideTip !== null ||
+        showOpponentPicker ||
+        showShareModal ||
+        showNewcomerExitModal
+      ) {
+        return;
+      }
 
       if (showCompactMenu) {
         setShowCompactMenu(false);
@@ -4006,6 +4063,7 @@ export function MatchView({
       handleDictateShot,
       handlePlayerServe,
       showCompactMenu,
+      showNewcomerExitModal,
       showOpponentPicker,
       showShareModal,
     ]
@@ -4023,6 +4081,27 @@ export function MatchView({
     countdownTotalMs > 0 ? Math.max(0, Math.min(1, countdownMs / countdownTotalMs)) : 0;
 
   const isCountdownPhase = phase === 'PLAYER_DICTATE' || phase === 'PLAYER_SERVE_CHOOSE';
+  const totalPointsPlayed = score.playerPoints + score.aiPoints;
+  const showEarlyInstruction =
+    !earlyTipsDismissed &&
+    totalPointsPlayed < 3 &&
+    activeGuideTip === null &&
+    !showOpponentPicker &&
+    !showShareModal &&
+    !showNewcomerExitModal &&
+    phase !== 'POINT_CONFIRM' &&
+    phase !== 'MATCH_OVER';
+
+  const earlyInstructionText =
+    phase === 'PLAYER_SERVE_CHOOSE'
+      ? 'Tap any highlighted service box to serve — brighter glow is safest.'
+      : phase === 'PLAYER_DICTATE'
+        ? 'Tap any highlighted section of the court to send the ball — brighter glow has the lowest risk.'
+        : phase === 'POINT_OVER'
+          ? 'Tap the court or Next Point to continue. First to 7 points (win by 2) wins.'
+          : phase === 'POINT_READY' || phase === 'AI_SERVE_TOSS'
+            ? 'Watch the serve — your player moves automatically until the court highlights for your shot.'
+            : 'Follow the rally — when sections of the court light up, tap where you want to send the ball.';
 
   return (
     <div
@@ -4048,7 +4127,7 @@ export function MatchView({
         <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2.5 bg-[#0D1412]/72 backdrop-blur-md border border-white/12 rounded-lg px-2 sm:px-3 py-1 shadow-lg min-w-0 max-w-[68vw] sm:max-w-none">
           <button
             type="button"
-            onClick={onBack}
+            onClick={handleAttemptBack}
             aria-label={`Back to ${backLabel}`}
             className="inline-flex items-center justify-center min-h-[30px] min-w-[30px] sm:min-h-[28px] sm:min-w-0 sm:gap-1 text-xs font-medium text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded"
           >
@@ -4386,10 +4465,32 @@ export function MatchView({
         </div>
       )}
 
-      {/* Minimal Floating Bottom Edge Action Only on Point Over */}
-      <footer className="pointer-events-none absolute bottom-0 inset-x-0 z-20 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] sm:pb-3 px-2.5 sm:px-4">
+      {/* Minimal Floating Bottom Edge: First-Few-Points Live Instruction + Point Over Action */}
+      <footer className="pointer-events-none absolute bottom-0 inset-x-0 z-20 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] sm:pb-3 px-2.5 sm:px-4 flex flex-col gap-2">
+        {showEarlyInstruction && (
+          <div className="max-w-lg mx-auto w-full flex justify-center">
+            <div className="bg-[#0D1412]/84 backdrop-blur-md border border-[#DCF218]/35 rounded-lg px-3 py-2 shadow-xl flex items-center gap-2.5 max-w-full">
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-[#DCF218] shrink-0"
+                aria-hidden="true"
+              />
+              <p className="text-[11px] sm:text-xs font-medium text-white/95 leading-snug">
+                {earlyInstructionText}
+              </p>
+              <button
+                type="button"
+                onClick={() => setEarlyTipsDismissed(true)}
+                aria-label="Hide gameplay instructions"
+                className="pointer-events-auto p-1 -m-0.5 text-white/50 hover:text-white transition-colors shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {phase === 'POINT_OVER' && pointBanner && (
-          <div className="pointer-events-auto max-w-md mx-auto bg-[#0D1412]/86 backdrop-blur-md border border-white/15 rounded-lg px-3.5 py-2 flex items-center justify-between gap-3 shadow-2xl">
+          <div className="pointer-events-auto max-w-md mx-auto w-full bg-[#0D1412]/86 backdrop-blur-md border border-white/15 rounded-lg px-3.5 py-2 flex items-center justify-between gap-3 shadow-2xl">
             <div className="min-w-0 flex-1">
               <div
                 className={`text-xs sm:text-sm font-semibold truncate ${
@@ -4573,43 +4674,44 @@ export function MatchView({
               </button>
             </div>
 
-            {/* Post-Match Gallery Exploration Section (especially welcoming for Newcomers) */}
+            {/* Post-Match Gallery Exploration Section (highlights Racquet Personalization + Hall of Champions for Newcomers) */}
             {(onOpenHallway || onOpenHallOfRacquets) && (
               <div className="mt-4 pt-3.5 border-t border-white/12">
                 <div className="text-xs font-semibold tracking-tight text-white">
-                  {isNewcomer ? 'Discover Tennis Greats' : 'Explore the Galleries'}
+                  {isNewcomer ? 'Curious to Explore More?' : 'Explore the Galleries'}
                 </div>
                 <p className="mt-0.5 text-[11px] sm:text-xs text-white/65 leading-relaxed">
-                  Walk the Hall of Champions to explore 200 legendary players, or pick a custom
-                  frame in the Hall of Racquets.
+                  {isNewcomer
+                    ? 'You can personalize your racquet colors in the Hall of Racquets, or walk the Hall of Champions to discover 200 legendary players.'
+                    : 'Walk the Hall of Champions to explore 200 legendary players, or personalize a custom frame in the Hall of Racquets.'}
                 </p>
                 <div className="mt-2.5 flex flex-col gap-2">
-                  {onOpenHallway && (
-                    <button
-                      type="button"
-                      onClick={onOpenHallway}
-                      className="w-full min-h-[42px] px-3.5 py-2 rounded-md bg-[#1E4D3B] hover:bg-[#25604A] text-white text-xs sm:text-sm font-semibold transition-colors flex items-center justify-between gap-2 cursor-pointer"
-                    >
-                      <span className="inline-flex items-center gap-2 truncate">
-                        <Compass className="w-4 h-4 text-[#DCF218] shrink-0" />
-                        <span className="truncate">Explore Hall of Champions</span>
-                      </span>
-                      <ArrowRight className="w-4 h-4 text-[#DCF218] shrink-0" />
-                    </button>
-                  )}
                   {onOpenHallOfRacquets && (
                     <button
                       type="button"
                       onClick={onOpenHallOfRacquets}
+                      className="w-full min-h-[42px] px-3.5 py-2 rounded-md bg-[#1E4D3B] hover:bg-[#25604A] text-white text-xs sm:text-sm font-semibold transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2 truncate">
+                        <Palette className="w-4 h-4 text-[#DCF218] shrink-0" />
+                        <span className="truncate">
+                          {selectedRacquet
+                            ? `Personalize Racquet · ${selectedRacquet.name}`
+                            : 'Personalize Racquets · Hall of Racquets'}
+                        </span>
+                      </span>
+                      <ArrowRight className="w-4 h-4 text-[#DCF218] shrink-0" />
+                    </button>
+                  )}
+                  {onOpenHallway && (
+                    <button
+                      type="button"
+                      onClick={onOpenHallway}
                       className="w-full min-h-[40px] px-3.5 py-2 rounded-md border border-white/15 bg-white/[0.03] hover:bg-white/[0.08] text-white/90 text-xs sm:text-sm font-medium transition-colors flex items-center justify-between gap-2 cursor-pointer"
                     >
                       <span className="inline-flex items-center gap-2 truncate">
-                        <LayoutGrid className="w-4 h-4 text-[#D8C284] shrink-0" />
-                        <span className="truncate">
-                          {selectedRacquet
-                            ? `Hall of Racquets · ${selectedRacquet.name}`
-                            : 'Explore Hall of Racquets'}
-                        </span>
+                        <Compass className="w-4 h-4 text-[#D8C284] shrink-0" />
+                        <span className="truncate">Explore Hall of Champions</span>
                       </span>
                       <ArrowRight className="w-3.5 h-3.5 text-white/55 shrink-0" />
                     </button>
@@ -4617,6 +4719,101 @@ export function MatchView({
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Newcomer First-Game Exit Discovery Modal */}
+      {showNewcomerExitModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="newcomer-exit-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 backdrop-blur-xs p-3 sm:p-4"
+          onClick={() => setShowNewcomerExitModal(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-xl bg-[#151E1B] border border-white/15 text-[#F4F6F4] p-4 sm:p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2
+                  id="newcomer-exit-title"
+                  className="text-base sm:text-lg font-semibold tracking-tight text-white"
+                >
+                  Curious Before You Go?
+                </h2>
+                <p className="mt-1 text-xs text-white/70 leading-relaxed">
+                  You can personalize and customize your racquet colors in the Hall of Racquets, or
+                  walk through the Hall of Champions to explore 200 tennis legends.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowNewcomerExitModal(false)}
+                aria-label="Stay in match"
+                className="p-2 -m-1 text-white/60 hover:text-white transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 flex flex-col gap-2">
+              {onOpenHallOfRacquets && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowNewcomerExitModal(false);
+                    onOpenHallOfRacquets();
+                  }}
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-lg bg-[#DCF218] hover:bg-[#cde312] text-[#111715] text-xs sm:text-sm font-semibold transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2 truncate">
+                    <Palette className="w-4 h-4 shrink-0" />
+                    <span className="truncate">Personalize Racquets</span>
+                  </span>
+                  <ArrowRight className="w-4 h-4 shrink-0" />
+                </button>
+              )}
+
+              {onOpenHallway && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowNewcomerExitModal(false);
+                    onOpenHallway();
+                  }}
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-lg bg-[#1E4D3B] hover:bg-[#25604A] text-white text-xs sm:text-sm font-semibold transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2 truncate">
+                    <Compass className="w-4 h-4 text-[#DCF218] shrink-0" />
+                    <span className="truncate">Explore Hall of Champions</span>
+                  </span>
+                  <ArrowRight className="w-4 h-4 text-[#DCF218] shrink-0" />
+                </button>
+              )}
+            </div>
+
+            <div className="mt-3.5 pt-3 border-t border-white/10 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setShowNewcomerExitModal(false)}
+                className="min-h-[40px] px-3 py-2 rounded-lg border border-white/20 text-white/90 hover:bg-white/10 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Keep Playing
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNewcomerExitModal(false);
+                  onBack();
+                }}
+                className="min-h-[40px] px-3 py-2 rounded-lg border border-white/15 text-white/70 hover:text-white hover:bg-white/10 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Exit to Home
+              </button>
+            </div>
           </div>
         </div>
       )}

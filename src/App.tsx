@@ -46,6 +46,7 @@ export default function App() {
   const [startWithGuide, setStartWithGuide] = useState(false);
   const [matchEntrySource, setMatchEntrySource] = useState<MatchEntrySource>('newcomer');
   const [racquetHallNewcomerFlow, setRacquetHallNewcomerFlow] = useState(false);
+  const [autoStartMatch, setAutoStartMatch] = useState(false);
 
   const selectedRacquet = useMemo(
     () => getHallRacquetById(selectedRacquetId, racquetCustomizations),
@@ -117,6 +118,7 @@ export default function App() {
     setSelectedOpponent(matched);
     setStartWithGuide(false);
     setRacquetHallNewcomerFlow(false);
+    setAutoStartMatch(false);
     setMatchEntrySource('hallway');
     setScreen('MATCH');
   };
@@ -124,6 +126,7 @@ export default function App() {
   const handlePlayFromRacquetHall = (racquet: HallRacquet) => {
     handleSelectRacquet(racquet);
     setStartWithGuide(false);
+    setAutoStartMatch(false);
     setMatchEntrySource(racquetHallNewcomerFlow ? 'newcomer' : 'racquet_hall');
     setRacquetHallNewcomerFlow(false);
     setScreen('MATCH');
@@ -157,21 +160,30 @@ export default function App() {
           onSelectNewcomer={() => {
             setStartWithGuide(false);
             setMatchEntrySource('newcomer');
-            setRacquetHallNewcomerFlow(true);
-            setScreen('RACQUET_HALL');
+            setRacquetHallNewcomerFlow(false);
+            setAutoStartMatch(true);
+            setScreen('MATCH');
           }}
           onSelectTennisLover={() => {
             setRacquetHallNewcomerFlow(false);
+            setAutoStartMatch(false);
+            setScreen('HALLWAY');
+          }}
+          onOpenHallOfChampions={() => {
+            setRacquetHallNewcomerFlow(false);
+            setAutoStartMatch(false);
             setScreen('HALLWAY');
           }}
           onOpenHallOfRacquets={() => {
             setRacquetHallNewcomerFlow(false);
+            setAutoStartMatch(false);
             setScreen('RACQUET_HALL');
           }}
           selectedRacquetName={selectedRacquet?.name ?? null}
           onOpenGuide={() => {
             setStartWithGuide(true);
             setRacquetHallNewcomerFlow(false);
+            setAutoStartMatch(false);
             setMatchEntrySource('newcomer');
             setScreen('MATCH');
           }}
@@ -209,6 +221,7 @@ export default function App() {
           onSelectOpponent={setSelectedOpponent}
           selectedRacquet={selectedRacquet}
           isNewcomer={matchEntrySource === 'newcomer'}
+          autoStart={autoStartMatch}
           initialGuideMode={startWithGuide}
           backLabel={backLabel}
           onBack={handleBackFromMatch}

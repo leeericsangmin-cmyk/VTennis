@@ -18,6 +18,7 @@ import { usePWAInstall } from '../hooks/usePWAInstall';
 interface WelcomeViewProps {
   onSelectNewcomer: () => void;
   onSelectTennisLover: () => void;
+  onOpenHallOfChampions: () => void;
   onOpenHallOfRacquets: () => void;
   selectedRacquetName?: string | null;
   onOpenGuide: () => void;
@@ -37,6 +38,7 @@ function detectDefaultPlatform(isIOS: boolean): GuidePlatform {
 export function WelcomeView({
   onSelectNewcomer,
   onSelectTennisLover,
+  onOpenHallOfChampions,
   onOpenHallOfRacquets,
   selectedRacquetName = null,
   onOpenGuide,
@@ -86,7 +88,7 @@ export function WelcomeView({
             Choose how you want to step onto the court
           </div>
 
-          {/* Newcomer -> Straight into Tiebreaker Gameplay */}
+          {/* Newcomer -> Straight into Gameplay */}
           <button
             type="button"
             onClick={onSelectNewcomer}
@@ -97,27 +99,44 @@ export function WelcomeView({
                 Newcomer
               </div>
               <div className="mt-0.5 text-xs text-white/75 leading-snug">
-                Pick &amp; customize your racquet, then start playing
+                Jump straight into the game
               </div>
             </div>
             <ArrowRight className="w-4 h-4 text-[#DCF218] shrink-0" />
           </button>
 
-          {/* Tennis Lover -> First-Person Hallway of Champions */}
+          {/* Tennis Lover / Returning Player -> First-Person Hallway of Champions */}
           <button
             type="button"
             onClick={onSelectTennisLover}
             className="w-full min-h-[68px] px-4 py-3.5 rounded-xl bg-[#141B18] hover:bg-[#1B2521] active:bg-[#0F1512] text-white border border-[#2B3A33] transition-colors flex items-center justify-between gap-3 cursor-pointer"
           >
             <div className="min-w-0">
-              <div className="text-sm sm:text-[15px] font-semibold tracking-tight text-white">
-                Tennis Lover
+              <div className="text-sm sm:text-[15px] font-semibold tracking-tight text-white leading-snug">
+                Tennis Lover · I have played VTennis before
               </div>
               <div className="mt-0.5 text-xs text-[#D8C284] leading-snug">
                 Walk the Hall of Champions, portraits, gear &amp; selfies
               </div>
             </div>
             <Compass className="w-4 h-4 text-[#DCF218] shrink-0" />
+          </button>
+
+          {/* Hall of Champions -> 200 Tennis Legends Portraits, Gear & Selfies */}
+          <button
+            type="button"
+            onClick={onOpenHallOfChampions}
+            className="w-full min-h-[58px] px-4 py-3 rounded-xl bg-white hover:bg-[#EFF2EC] active:bg-[#E7EBE3] text-[#141816] border border-neutral-300/90 transition-colors flex items-center justify-between gap-3 cursor-pointer"
+          >
+            <div className="min-w-0">
+              <div className="text-sm font-semibold tracking-tight text-[#141816]">
+                Hall of Champions
+              </div>
+              <div className="mt-0.5 text-xs text-[#56605B] leading-snug truncate">
+                Explore 200 legendary players, gear &amp; photo studio
+              </div>
+            </div>
+            <Compass className="w-4 h-4 text-[#1E4D3B] shrink-0" />
           </button>
 
           {/* Hall of Racquets -> Iconic Creative Frames Selectable for Gameplay */}
