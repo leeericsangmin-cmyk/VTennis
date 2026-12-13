@@ -380,6 +380,56 @@ export const HALL_RACQUETS: readonly HallRacquet[] = [
   },
 ];
 
+export interface RacquetCustomization {
+  framePrimary?: string;
+  accent?: string;
+  gripColor?: string;
+  stringTint?: string;
+}
+
+export const RACQUET_CUSTOM_STORAGE_KEY = 'vtennis_racquet_custom_v1';
+
+export interface ColorSwatchOption {
+  label: string;
+  value: string;
+  preview: string;
+}
+
+export const RACQUET_FRAME_SWATCHES: readonly ColorSwatchOption[] = [
+  { label: 'Obsidian', value: '#171C20', preview: '#171C20' },
+  { label: 'Emerald', value: '#1E5B45', preview: '#1E5B45' },
+  { label: 'Cobalt', value: '#1D5AC4', preview: '#1D5AC4' },
+  { label: 'Crimson', value: '#B5222E', preview: '#B5222E' },
+  { label: 'Pearl', value: '#EAEFF2', preview: '#EAEFF2' },
+  { label: 'Solar Gold', value: '#E4BA1E', preview: '#E4BA1E' },
+];
+
+export const RACQUET_ACCENT_SWATCHES: readonly ColorSwatchOption[] = [
+  { label: 'Volt Lime', value: '#DCF218', preview: '#DCF218' },
+  { label: 'Pure White', value: '#F5F7F5', preview: '#F5F7F5' },
+  { label: 'Flame', value: '#F05336', preview: '#F05336' },
+  { label: 'Cyan', value: '#38D6F0', preview: '#38D6F0' },
+  { label: 'Champagne', value: '#E4C16B', preview: '#E4C16B' },
+  { label: 'Violet', value: '#A86BFF', preview: '#A86BFF' },
+];
+
+export const RACQUET_GRIP_SWATCHES: readonly ColorSwatchOption[] = [
+  { label: 'Tour White', value: '#F4F6F4', preview: '#F4F6F4' },
+  { label: 'Carbon Black', value: '#161B19', preview: '#161B19' },
+  { label: 'Tan Leather', value: '#8E5830', preview: '#8E5830' },
+  { label: 'Volt Grip', value: '#D8EC22', preview: '#D8EC22' },
+  { label: 'Navy', value: '#1C365E', preview: '#1C365E' },
+  { label: 'Coral', value: '#E05A47', preview: '#E05A47' },
+];
+
+export const RACQUET_STRING_SWATCHES: readonly ColorSwatchOption[] = [
+  { label: 'Natural', value: 'rgba(236, 224, 194, 0.65)', preview: '#ECE0C2' },
+  { label: 'Carbon', value: 'rgba(28, 32, 36, 0.68)', preview: '#282E34' },
+  { label: 'Volt Poly', value: 'rgba(220, 242, 24, 0.65)', preview: '#DCF218' },
+  { label: 'Sky Poly', value: 'rgba(98, 210, 245, 0.64)', preview: '#62D2F5' },
+  { label: 'Crimson', value: 'rgba(232, 72, 82, 0.62)', preview: '#E84852' },
+];
+
 export function readSavedRacquetId(): string | null {
   try {
     const raw = window.localStorage.getItem(SELECTED_RACKET_STORAGE_KEY);
@@ -404,7 +454,71 @@ export function saveSelectedRacquetId(id: string | null): void {
   }
 }
 
-export function getHallRacquetById(id: string | null | undefined): HallRacquet | null {
+export function readRacquetCustomizations(): Record<string, RacquetCustomization> {
+  try {
+    const raw = window.localStorage.getItem(RACQUET_CUSTOM_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const result: Record<string, RacquetCustomization> = {};
+    for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!HALL_RACQUETS.some((r) => r.id === id)) continue;
+      if (!value || typeof value !== 'object') continue;
+      const v = value as Record<string, unknown>;
+      const cleaned: RacquetCustomization = {};
+      if (typeof v.framePrimary === 'string') cleaned.framePrimary = v.framePrimary;
+      if (typeof v.accent === 'string') cleaned.accent = v.accent;
+      if (typeof v.gripColor === 'string') cleaned.gripColor = v.gripColor;
+      if (typeof v.stringTint === 'string') cleaned.stringTint = v.stringTint;
+      if (Object.keys(cleaned).length > 0) {
+        result[id] = cleaned;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+export function saveRacquetCustomizations(
+  customizations: Record<string, RacquetCustomization>
+): void {
+  try {
+    window.localStorage.setItem(RACQUET_CUSTOM_STORAGE_KEY, JSON.stringify(customizations));
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+export function applyRacquetCustomization(
+  racquet: HallRacquet,
+  customization?: RacquetCustomization | null
+): HallRacquet {
+  if (!customization) return racquet;
+  const hasAny =
+    customization.framePrimary ||
+    customization.accent ||
+    customization.gripColor ||
+    customization.stringTint;
+  if (!hasAny) return racquet;
+  return {
+    ...racquet,
+    spec: {
+      ...racquet.spec,
+      framePrimary: customization.framePrimary ?? racquet.spec.framePrimary,
+      accent: customization.accent ?? racquet.spec.accent,
+      gripColor: customization.gripColor ?? racquet.spec.gripColor,
+      stringTint: customization.stringTint ?? racquet.spec.stringTint,
+    },
+  };
+}
+
+export function getHallRacquetById(
+  id: string | null | undefined,
+  customizations?: Record<string, RacquetCustomization>
+): HallRacquet | null {
   if (!id) return null;
-  return HALL_RACQUETS.find((r) => r.id === id) ?? null;
+  const found = HALL_RACQUETS.find((r) => r.id === id) ?? null;
+  if (!found) return null;
+  return applyRacquetCustomization(found, customizations?.[found.id]);
 }

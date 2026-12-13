@@ -1,4 +1,9 @@
-import { HALL_RACQUETS, type HallRacquet } from '../data/racquets';
+import {
+  applyRacquetCustomization,
+  HALL_RACQUETS,
+  type HallRacquet,
+  type RacquetCustomization,
+} from '../data/racquets';
 import {
   drawCreativeChampionRacket,
   drawHallwayArchitecture,
@@ -10,6 +15,7 @@ import {
 
 export interface RacquetHallRenderState extends HallwayRenderState {
   selectedRacquetId: string | null;
+  customizations?: Record<string, RacquetCustomization>;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -252,6 +258,7 @@ export function renderRacquetHallFrame(
     walkPhase,
     animTimeMs,
     selectedRacquetId,
+    customizations,
     reducedMotion = false,
   } = state;
 
@@ -272,7 +279,8 @@ export function renderRacquetHallFrame(
   for (const delta of visibleOffsets) {
     const idx = centerIdx + delta;
     if (idx < 0 || idx >= HALL_RACQUETS.length) continue;
-    const racquet = HALL_RACQUETS[idx];
+    const baseRacquet = HALL_RACQUETS[idx];
+    const racquet = applyRacquetCustomization(baseRacquet, customizations?.[baseRacquet.id]);
     const rel = idx - cameraPos;
     const absRel = Math.abs(rel);
     if (absRel > 1.35) continue;

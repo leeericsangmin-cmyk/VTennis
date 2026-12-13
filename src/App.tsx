@@ -3,9 +3,12 @@ import { AI_OPPONENTS } from './data/opponents';
 import type { HallwayChampion } from './data/champions';
 import {
   getHallRacquetById,
+  readRacquetCustomizations,
   readSavedRacquetId,
+  saveRacquetCustomizations,
   saveSelectedRacquetId,
   type HallRacquet,
+  type RacquetCustomization,
 } from './data/racquets';
 import type { AIOpponentProfile } from './types/tennis';
 import { WelcomeView } from './components/WelcomeView';
@@ -37,12 +40,16 @@ export default function App() {
   const [selectedRacquetId, setSelectedRacquetId] = useState<string | null>(() =>
     readSavedRacquetId()
   );
+  const [racquetCustomizations, setRacquetCustomizations] = useState<
+    Record<string, RacquetCustomization>
+  >(() => readRacquetCustomizations());
   const [startWithGuide, setStartWithGuide] = useState(false);
   const [matchEntrySource, setMatchEntrySource] = useState<MatchEntrySource>('newcomer');
+  const [racquetHallNewcomerFlow, setRacquetHallNewcomerFlow] = useState(false);
 
   const selectedRacquet = useMemo(
-    () => getHallRacquetById(selectedRacquetId),
-    [selectedRacquetId]
+    () => getHallRacquetById(selectedRacquetId, racquetCustomizations),
+    [selectedRacquetId, racquetCustomizations]
   );
 
   useEffect(() => {
@@ -88,11 +95,28 @@ export default function App() {
     saveSelectedRacquetId(racquet.id);
   };
 
+  const handleUpdateRacquetCustomization = (
+    racquetId: string,
+    next: RacquetCustomization | null
+  ) => {
+    setRacquetCustomizations((prev) => {
+      const updated = { ...prev };
+      if (next && Object.keys(next).length > 0) {
+        updated[racquetId] = next;
+      } else {
+        delete updated[racquetId];
+      }
+      saveRacquetCustomizations(updated);
+      return updated;
+    });
+  };
+
   const handlePlayFromHallway = (champion: HallwayChampion) => {
     const matched =
       AI_OPPONENTS.find((opp) => opp.id === champion.matchedOpponentId) ?? AI_OPPONENTS[0];
     setSelectedOpponent(matched);
     setStartWithGuide(false);
+    setRacquetHallNewcomerFlow(false);
     setMatchEntrySource('hallway');
     setScreen('MATCH');
   };
@@ -100,7 +124,8 @@ export default function App() {
   const handlePlayFromRacquetHall = (racquet: HallRacquet) => {
     handleSelectRacquet(racquet);
     setStartWithGuide(false);
-    setMatchEntrySource('racquet_hall');
+    setMatchEntrySource(racquetHallNewcomerFlow ? 'newcomer' : 'racquet_hall');
+    setRacquetHallNewcomerFlow(false);
     setScreen('MATCH');
   };
 
@@ -132,17 +157,21 @@ export default function App() {
           onSelectNewcomer={() => {
             setStartWithGuide(false);
             setMatchEntrySource('newcomer');
-            setScreen('MATCH');
+            setRacquetHallNewcomerFlow(true);
+            setScreen('RACQUET_HALL');
           }}
           onSelectTennisLover={() => {
+            setRacquetHallNewcomerFlow(false);
             setScreen('HALLWAY');
           }}
           onOpenHallOfRacquets={() => {
+            setRacquetHallNewcomerFlow(false);
             setScreen('RACQUET_HALL');
           }}
           selectedRacquetName={selectedRacquet?.name ?? null}
           onOpenGuide={() => {
             setStartWithGuide(true);
+            setRacquetHallNewcomerFlow(false);
             setMatchEntrySource('newcomer');
             setScreen('MATCH');
           }}
@@ -151,15 +180,27 @@ export default function App() {
         <HallwayView
           onBack={() => setScreen('WELCOME')}
           onPlayChampion={handlePlayFromHallway}
-          onOpenHallOfRacquets={() => setScreen('RACQUET_HALL')}
+          onOpenHallOfRacquets={() => {
+            setRacquetHallNewcomerFlow(false);
+            setScreen('RACQUET_HALL');
+          }}
         />
       ) : screen === 'RACQUET_HALL' ? (
         <RacquetHallView
           selectedRacquetId={selectedRacquetId}
+          customizations={racquetCustomizations}
+          isNewcomerOnboarding={racquetHallNewcomerFlow}
           onSelectRacquet={handleSelectRacquet}
+          onUpdateCustomization={handleUpdateRacquetCustomization}
           onPlayWithRacquet={handlePlayFromRacquetHall}
-          onOpenHallOfChampions={() => setScreen('HALLWAY')}
-          onBack={() => setScreen('WELCOME')}
+          onOpenHallOfChampions={() => {
+            setRacquetHallNewcomerFlow(false);
+            setScreen('HALLWAY');
+          }}
+          onBack={() => {
+            setRacquetHallNewcomerFlow(false);
+            setScreen('WELCOME');
+          }}
         />
       ) : (
         <MatchView
@@ -172,7 +213,10 @@ export default function App() {
           backLabel={backLabel}
           onBack={handleBackFromMatch}
           onOpenHallway={() => setScreen('HALLWAY')}
-          onOpenHallOfRacquets={() => setScreen('RACQUET_HALL')}
+          onOpenHallOfRacquets={() => {
+            setRacquetHallNewcomerFlow(false);
+            setScreen('RACQUET_HALL');
+          }}
         />
       )}
       <OfflineIndicator />

@@ -97,7 +97,7 @@ export function WelcomeView({
                 Newcomer
               </div>
               <div className="mt-0.5 text-xs text-white/75 leading-snug">
-                Jump straight into a quick tiebreaker match
+                Pick &amp; customize your racquet, then start playing
               </div>
             </div>
             <ArrowRight className="w-4 h-4 text-[#DCF218] shrink-0" />

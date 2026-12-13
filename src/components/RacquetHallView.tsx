@@ -14,12 +14,24 @@ import {
   ChevronRight,
   Compass,
   Download,
+  Palette,
   Play,
+  RotateCcw,
   Search,
   Share2,
   X,
 } from 'lucide-react';
-import { HALL_RACQUETS, type HallRacquet } from '../data/racquets';
+import {
+  applyRacquetCustomization,
+  HALL_RACQUETS,
+  RACQUET_ACCENT_SWATCHES,
+  RACQUET_FRAME_SWATCHES,
+  RACQUET_GRIP_SWATCHES,
+  RACQUET_STRING_SWATCHES,
+  type ColorSwatchOption,
+  type HallRacquet,
+  type RacquetCustomization,
+} from '../data/racquets';
 import { prepareHDCanvas } from '../game/courtRenderer';
 import { SELFIE_DIMENSION_OPTIONS, type SelfieFormat } from '../game/hallwayRenderer';
 import {
@@ -30,7 +42,10 @@ import {
 
 interface RacquetHallViewProps {
   selectedRacquetId: string | null;
+  customizations: Record<string, RacquetCustomization>;
+  isNewcomerOnboarding?: boolean;
   onSelectRacquet: (racquet: HallRacquet) => void;
+  onUpdateCustomization: (racquetId: string, next: RacquetCustomization | null) => void;
   onPlayWithRacquet: (racquet: HallRacquet) => void;
   onOpenHallOfChampions: () => void;
   onBack: () => void;
@@ -38,7 +53,10 @@ interface RacquetHallViewProps {
 
 export function RacquetHallView({
   selectedRacquetId,
+  customizations,
+  isNewcomerOnboarding = false,
   onSelectRacquet,
+  onUpdateCustomization,
   onPlayWithRacquet,
   onOpenHallOfChampions,
   onBack,
@@ -57,6 +75,8 @@ export function RacquetHallView({
   const [showDirectory, setShowDirectory] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [inspectedRacquet, setInspectedRacquet] = useState<HallRacquet | null>(null);
+  const [showCustomizeModal, setShowCustomizeModal] = useState(false);
+  const [showNewcomerBanner, setShowNewcomerBanner] = useState(isNewcomerOnboarding);
   const [isHoveringShowcase, setIsHoveringShowcase] = useState(false);
 
   // Social Media Selfie Studio state (pure text-free racquet showcase + plinth photo)
@@ -72,6 +92,7 @@ export function RacquetHallView({
   const animTimeRef = useRef(0);
   const isScrubbingRef = useRef(false);
   const selectedIdRef = useRef<string | null>(selectedRacquetId);
+  const customizationsRef = useRef<Record<string, RacquetCustomization>>(customizations);
   const dragStartRef = useRef<{
     x: number;
     y: number;
@@ -89,11 +110,25 @@ export function RacquetHallView({
     selectedIdRef.current = selectedRacquetId;
   }, [selectedRacquetId]);
 
+  useEffect(() => {
+    customizationsRef.current = customizations;
+  }, [customizations]);
+
   const maxIdx = HALL_RACQUETS.length - 1;
-  const activeRacquet = useMemo(
+  const baseActiveRacquet = useMemo(
     () => HALL_RACQUETS[activeIndex] ?? HALL_RACQUETS[0],
     [activeIndex]
   );
+  const activeCustom = customizations[baseActiveRacquet.id] ?? null;
+  const activeRacquet = useMemo(
+    () => applyRacquetCustomization(baseActiveRacquet, activeCustom),
+    [baseActiveRacquet, activeCustom]
+  );
+  const inspectedResolved = useMemo(() => {
+    if (!inspectedRacquet) return null;
+    const base = HALL_RACQUETS.find((r) => r.id === inspectedRacquet.id) ?? inspectedRacquet;
+    return applyRacquetCustomization(base, customizations[base.id]);
+  }, [customizations, inspectedRacquet]);
 
   const activeDimension = useMemo(
     () =>
@@ -129,11 +164,12 @@ export function RacquetHallView({
   // Keyboard navigation
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (showDirectory || inspectedRacquet || showSelfieModal) {
+      if (showDirectory || inspectedRacquet || showSelfieModal || showCustomizeModal) {
         if (e.key === 'Escape') {
           setShowDirectory(false);
           setInspectedRacquet(null);
           setShowSelfieModal(false);
+          setShowCustomizeModal(false);
         }
         return;
       }
@@ -147,7 +183,7 @@ export function RacquetHallView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [goToIndex, inspectedRacquet, showDirectory, showSelfieModal]);
+  }, [goToIndex, inspectedRacquet, showCustomizeModal, showDirectory, showSelfieModal]);
 
   // Regenerate text-free social media photo whenever dimension changes
   useEffect(() => {
@@ -196,6 +232,7 @@ export function RacquetHallView({
             walkPhase: walkPhaseRef.current,
             animTimeMs: animTimeRef.current,
             selectedRacquetId: selectedIdRef.current,
+            customizations: customizationsRef.current,
             reducedMotion: reducedMotionRef.current,
           });
         }
@@ -209,7 +246,7 @@ export function RacquetHallView({
   }, [maxIdx]);
 
   const handleCanvasPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (showDirectory || inspectedRacquet || showSelfieModal) return;
+    if (showDirectory || inspectedRacquet || showSelfieModal || showCustomizeModal) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     isScrubbingRef.current = true;
     dragStartRef.current = {
@@ -337,6 +374,89 @@ export function RacquetHallView({
   };
 
   const isCurrentEquipped = selectedRacquetId === activeRacquet.id;
+  const hasCustomOverride = Boolean(
+    activeCustom &&
+      (activeCustom.framePrimary ||
+        activeCustom.accent ||
+        activeCustom.gripColor ||
+        activeCustom.stringTint)
+  );
+
+  const handleChangeCustomField = (
+    field: keyof RacquetCustomization,
+    value: string | undefined
+  ) => {
+    const next: RacquetCustomization = { ...(activeCustom ?? {}) };
+    if (value) {
+      next[field] = value;
+    } else {
+      delete next[field];
+    }
+    const isEmpty = Object.keys(next).length === 0;
+    onUpdateCustomization(baseActiveRacquet.id, isEmpty ? null : next);
+    onSelectRacquet(applyRacquetCustomization(baseActiveRacquet, isEmpty ? null : next));
+  };
+
+  const renderSwatchRow = (
+    title: string,
+    field: keyof RacquetCustomization,
+    defaultColor: string,
+    swatches: readonly ColorSwatchOption[]
+  ) => {
+    const currentVal = activeCustom?.[field];
+    return (
+      <div>
+        <div className="flex items-center justify-between mb-1.5">
+          <span className="text-xs font-medium text-white/80">{title}</span>
+          <span className="text-[11px] text-white/45">
+            {currentVal
+              ? swatches.find((s) => s.value === currentVal)?.label ?? 'Custom'
+              : 'Original'}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => handleChangeCustomField(field, undefined)}
+            aria-label={`${title}: Original`}
+            title="Original"
+            className={`w-8 h-8 rounded-md border transition-all flex items-center justify-center cursor-pointer ${
+              !currentVal
+                ? 'border-[#DCF218] ring-2 ring-[#DCF218]/40 scale-105'
+                : 'border-white/25 hover:border-white/60'
+            }`}
+            style={{ backgroundColor: defaultColor }}
+          >
+            {!currentVal && (
+              <span className="w-2 h-2 rounded-full bg-[#111715] ring-1 ring-white/80" />
+            )}
+          </button>
+          {swatches.map((swatch) => {
+            const isSelected = currentVal === swatch.value;
+            return (
+              <button
+                key={swatch.label}
+                type="button"
+                onClick={() => handleChangeCustomField(field, swatch.value)}
+                aria-label={`${title}: ${swatch.label}`}
+                title={swatch.label}
+                className={`w-8 h-8 rounded-md border transition-all flex items-center justify-center cursor-pointer ${
+                  isSelected
+                    ? 'border-[#DCF218] ring-2 ring-[#DCF218]/40 scale-105'
+                    : 'border-white/25 hover:border-white/60'
+                }`}
+                style={{ backgroundColor: swatch.preview }}
+              >
+                {isSelected && (
+                  <span className="w-2 h-2 rounded-full bg-[#111715] ring-1 ring-white/80" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div
@@ -410,13 +530,45 @@ export function RacquetHallView({
           <button
             type="button"
             onClick={() => onPlayWithRacquet(activeRacquet)}
-            className="min-h-[36px] px-3 sm:px-3.5 py-1.5 rounded-md bg-[#1E4D3B] hover:bg-[#25604A] text-white text-xs sm:text-[13px] font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            className={`min-h-[36px] px-3 sm:px-3.5 py-1.5 rounded-md text-xs sm:text-[13px] font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              isNewcomerOnboarding
+                ? 'bg-[#DCF218] hover:bg-[#cde312] text-[#111715]'
+                : 'bg-[#1E4D3B] hover:bg-[#25604A] text-white'
+            }`}
           >
-            <Play className="w-3.5 h-3.5 text-[#DCF218] fill-current" />
-            <span>Play</span>
+            <Play
+              className={`w-3.5 h-3.5 fill-current ${
+                isNewcomerOnboarding ? 'text-[#111715]' : 'text-[#DCF218]'
+              }`}
+            />
+            <span>{isNewcomerOnboarding ? 'Start Game' : 'Play'}</span>
           </button>
         </div>
       </header>
+
+      {/* Newcomer Onboarding Notice: Pick & Customize Your Racquet Before Play */}
+      {isNewcomerOnboarding && showNewcomerBanner && (
+        <div className="pointer-events-none absolute top-[calc(3.4rem+env(safe-area-inset-top,0px))] inset-x-0 z-20 px-2.5 sm:px-4">
+          <div className="pointer-events-auto max-w-lg mx-auto bg-[#131C19]/92 backdrop-blur-md border border-[#DCF218]/35 rounded-xl px-3.5 py-2.5 shadow-xl flex items-start justify-between gap-3">
+            <div className="min-w-0 text-left">
+              <div className="text-xs sm:text-[13px] font-semibold text-white leading-snug">
+                Pick &amp; customize your racquet first
+              </div>
+              <p className="mt-0.5 text-[11px] sm:text-xs text-white/75 leading-snug">
+                Slide through the Hall of Racquets, tap <strong className="text-[#DCF218] font-medium">Customize</strong> to personalize colors, then tap <strong className="text-white font-medium">Start Game</strong> when you&rsquo;re ready to play.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowNewcomerBanner(false)}
+              aria-label="Dismiss welcome message"
+              className="p-1.5 -m-1 text-white/55 hover:text-white transition-colors shrink-0 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Bottom Floating Navigation: Racquet Name + Click Prompt + Slider + Equip Action */}
       <footer className="pointer-events-none absolute bottom-0 inset-x-0 z-20 pb-[calc(0.65rem+env(safe-area-inset-bottom,0px))] sm:pb-4 px-2.5 sm:px-4">
@@ -503,9 +655,27 @@ export function RacquetHallView({
 
             <button
               type="button"
+              onClick={() => {
+                const snapped = Math.max(0, Math.min(maxIdx, Math.round(cameraPosRef.current)));
+                goToIndex(snapped);
+                setShowCustomizeModal(true);
+              }}
+              aria-label="Customize this racquet"
+              className={`min-h-[42px] px-2.5 sm:px-3.5 rounded-lg border text-xs sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                hasCustomOverride
+                  ? 'border-[#DCF218]/45 bg-[#1E4D3B]/65 text-[#DCF218] hover:bg-[#1E4D3B]/85'
+                  : 'border-white/15 bg-white/[0.06] hover:bg-white/12 text-white'
+              }`}
+            >
+              <Palette className="w-4 h-4 text-[#DCF218]" />
+              <span className="hidden sm:inline">Customize</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleCaptureSelfie}
               aria-label="Take a selfie photo of this racquet"
-              className="min-h-[42px] px-3 sm:px-3.5 rounded-lg border border-white/15 bg-white/[0.06] hover:bg-white/12 text-white text-xs sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[42px] px-2.5 sm:px-3.5 rounded-lg border border-white/15 bg-white/[0.06] hover:bg-white/12 text-white text-xs sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Camera className="w-4 h-4 text-[#DCF218]" />
               <span className="hidden sm:inline">Selfie</span>
@@ -514,7 +684,7 @@ export function RacquetHallView({
             <button
               type="button"
               onClick={() => onSelectRacquet(activeRacquet)}
-              className={`min-h-[42px] px-3.5 sm:px-4 rounded-lg text-xs sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`min-h-[42px] px-3 sm:px-4 rounded-lg text-xs sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                 isCurrentEquipped
                   ? 'bg-[#1E4D3B] text-[#DCF218] border border-[#DCF218]/45'
                   : 'bg-[#DCF218] hover:bg-[#cde312] text-[#111715]'
@@ -528,7 +698,7 @@ export function RacquetHallView({
       </footer>
 
       {/* Racquet Story & Equip Modal (Triggered by Clicking the Racquet) */}
-      {inspectedRacquet && (
+      {inspectedResolved && (
         <div
           role="dialog"
           aria-modal="true"
@@ -543,13 +713,13 @@ export function RacquetHallView({
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="text-[11px] font-mono text-[#D8C284]">
-                  {inspectedRacquet.era}
+                  {inspectedResolved.era}
                 </div>
                 <h2
                   id="racquet-story-title"
                   className="mt-0.5 text-lg font-semibold tracking-tight text-white"
                 >
-                  {inspectedRacquet.name}
+                  {inspectedResolved.name}
                 </h2>
               </div>
               <button
@@ -563,47 +733,59 @@ export function RacquetHallView({
             </div>
 
             {/* Creative Colorway Swatch Strip */}
-            <div className="mt-3 flex items-center gap-2 text-xs text-white/60">
-              <span
-                className="w-4 h-4 rounded-xs border border-white/25 shrink-0"
-                style={{ backgroundColor: inspectedRacquet.spec.framePrimary }}
-                aria-hidden="true"
-              />
-              <span
-                className="w-4 h-4 rounded-xs border border-white/25 shrink-0"
-                style={{ backgroundColor: inspectedRacquet.spec.frameSecondary }}
-                aria-hidden="true"
-              />
-              <span
-                className="w-4 h-4 rounded-xs border border-white/25 shrink-0"
-                style={{ backgroundColor: inspectedRacquet.spec.accent }}
-                aria-hidden="true"
-              />
-              <span className="ml-1 text-[11px] text-white/55">
-                Custom color-inspired frame
-              </span>
+            <div className="mt-3 flex items-center justify-between gap-2 text-xs text-white/60">
+              <div className="flex items-center gap-2">
+                <span
+                  className="w-4 h-4 rounded-xs border border-white/25 shrink-0"
+                  style={{ backgroundColor: inspectedResolved.spec.framePrimary }}
+                  aria-hidden="true"
+                />
+                <span
+                  className="w-4 h-4 rounded-xs border border-white/25 shrink-0"
+                  style={{ backgroundColor: inspectedResolved.spec.frameSecondary }}
+                  aria-hidden="true"
+                />
+                <span
+                  className="w-4 h-4 rounded-xs border border-white/25 shrink-0"
+                  style={{ backgroundColor: inspectedResolved.spec.accent }}
+                  aria-hidden="true"
+                />
+                <span className="ml-1 text-[11px] text-white/55">
+                  Custom color-inspired frame
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setInspectedRacquet(null);
+                  setShowCustomizeModal(true);
+                }}
+                className="text-[11px] font-medium text-[#DCF218] hover:text-[#e9f85c] whitespace-nowrap cursor-pointer"
+              >
+                Customize
+              </button>
             </div>
 
             <p className="mt-3 text-sm text-white/85 leading-relaxed">
-              {inspectedRacquet.description}
+              {inspectedResolved.description}
             </p>
 
             <div className="mt-4 pt-3.5 border-t border-white/10 grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => {
-                  onSelectRacquet(inspectedRacquet);
+                  onSelectRacquet(inspectedResolved);
                   setInspectedRacquet(null);
                 }}
                 className={`min-h-[42px] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                  selectedRacquetId === inspectedRacquet.id
+                  selectedRacquetId === inspectedResolved.id
                     ? 'bg-[#1E4D3B] text-[#DCF218] border border-[#DCF218]/45'
                     : 'border border-white/20 text-white hover:bg-white/10'
                 }`}
               >
-                {selectedRacquetId === inspectedRacquet.id && <Check className="w-3.5 h-3.5" />}
+                {selectedRacquetId === inspectedResolved.id && <Check className="w-3.5 h-3.5" />}
                 <span>
-                  {selectedRacquetId === inspectedRacquet.id ? 'Selected' : 'Select Racquet'}
+                  {selectedRacquetId === inspectedResolved.id ? 'Selected' : 'Select Racquet'}
                 </span>
               </button>
 
@@ -611,12 +793,109 @@ export function RacquetHallView({
                 type="button"
                 onClick={() => {
                   setInspectedRacquet(null);
-                  onPlayWithRacquet(inspectedRacquet);
+                  onPlayWithRacquet(inspectedResolved);
                 }}
                 className="min-h-[42px] px-3 py-2 rounded-lg bg-[#DCF218] hover:bg-[#cde312] text-[#111715] text-xs sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
-                <span>Play With It</span>
+                <span>{isNewcomerOnboarding ? 'Start Game' : 'Play With It'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Customize Racquet Studio Modal */}
+      {showCustomizeModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="racquet-customize-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 backdrop-blur-xs p-3 sm:p-4"
+          onClick={() => setShowCustomizeModal(false)}
+        >
+          <div
+            className="w-full max-w-sm max-h-[88dvh] flex flex-col rounded-xl bg-[#131C19] border border-white/15 text-[#F4F6F4] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 px-4 py-3 border-b border-white/10">
+              <div className="min-w-0">
+                <div className="text-[11px] font-mono text-[#D8C284]">Customize Racquet</div>
+                <h2
+                  id="racquet-customize-title"
+                  className="mt-0.5 text-base font-semibold tracking-tight text-white truncate"
+                >
+                  {activeRacquet.name}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCustomizeModal(false)}
+                aria-label="Close customize modal"
+                className="p-2 -m-1 text-white/60 hover:text-white transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-4">
+              {renderSwatchRow(
+                'Frame Paint',
+                'framePrimary',
+                baseActiveRacquet.spec.framePrimary,
+                RACQUET_FRAME_SWATCHES
+              )}
+              {renderSwatchRow(
+                'Accent Trim',
+                'accent',
+                baseActiveRacquet.spec.accent,
+                RACQUET_ACCENT_SWATCHES
+              )}
+              {renderSwatchRow(
+                'Overgrip',
+                'gripColor',
+                baseActiveRacquet.spec.gripColor,
+                RACQUET_GRIP_SWATCHES
+              )}
+              {renderSwatchRow(
+                'Strings',
+                'stringTint',
+                baseActiveRacquet.spec.stringTint,
+                RACQUET_STRING_SWATCHES
+              )}
+            </div>
+
+            <div className="px-4 py-3 border-t border-white/10 flex items-center gap-2">
+              {hasCustomOverride && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateCustomization(baseActiveRacquet.id, null);
+                    onSelectRacquet(baseActiveRacquet);
+                  }}
+                  className="min-h-[42px] px-3 py-2 rounded-lg border border-white/20 text-white/85 hover:text-white hover:bg-white/10 text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowCustomizeModal(false)}
+                className="flex-1 min-h-[42px] px-3 py-2 rounded-lg border border-white/20 text-white hover:bg-white/10 text-xs sm:text-sm font-semibold whitespace-nowrap cursor-pointer"
+              >
+                Done
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCustomizeModal(false);
+                  onPlayWithRacquet(activeRacquet);
+                }}
+                className="flex-1 min-h-[42px] px-3 py-2 rounded-lg bg-[#DCF218] hover:bg-[#cde312] text-[#111715] text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>Start Game</span>
               </button>
             </div>
           </div>
