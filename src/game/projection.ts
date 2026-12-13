@@ -91,12 +91,12 @@ export function createProjector(
   let up: Vec3;
 
   if (isFirstPerson) {
-    // True immersive eye-level First-Person player POV: dominates the screen,
-    // smoothly tracks the incoming ball in 3D, with only the player's pro racquet in the foreground.
+    // Comfort-stabilized eye-level First-Person player POV: rock-steady level horizon,
+    // gentle ball lead, and clear peripheral sideline orientation so the player never feels dizzy.
     const portraitFactor = Math.max(0, Math.min(1, (1.25 - aspect) / 0.65));
-    const eyeX = cameraFocus ? Math.max(-6.4, Math.min(6.4, cameraFocus.x)) : 0;
-    const eyeZ = cameraFocus ? Math.max(-14.6, Math.min(-1.8, cameraFocus.z)) : -11.95;
-    const eyeY = Math.max(1.36, 1.68 + portraitFactor * 0.14 + cameraEyeBobY);
+    const eyeX = cameraFocus ? Math.max(-5.0, Math.min(5.0, cameraFocus.x * 0.86)) : 0;
+    const eyeZ = cameraFocus ? Math.max(-14.4, Math.min(-2.1, cameraFocus.z)) : -11.95;
+    const eyeY = Math.max(1.56, 1.75 + portraitFactor * 0.14 + cameraEyeBobY);
 
     effectivePos = {
       x: eyeX,
@@ -104,12 +104,12 @@ export function createProjector(
       z: eyeZ - 0.08 - cameraRecoilZ,
     };
 
-    const clampedLookX = Math.max(-5.2, Math.min(5.2, cameraLookX));
-    const clampedLookY = Math.max(0.2, Math.min(2.65, cameraLookY));
+    const clampedLookX = Math.max(-2.6, Math.min(2.6, cameraLookX));
+    const clampedLookY = Math.max(0.58, Math.min(1.18, cameraLookY));
     effectiveLookAt = {
       x: clampedLookX,
-      y: clampedLookY + cameraEyeBobY * 0.28,
-      z: Math.max(eyeZ + 12.2, 10.4),
+      y: clampedLookY,
+      z: Math.max(eyeZ + 14.0, 11.8),
     };
 
     forward = normalize({
@@ -118,31 +118,12 @@ export function createProjector(
       z: effectiveLookAt.z - effectivePos.z,
     });
     const worldUp: Vec3 = { x: 0, y: 1, z: 0 };
-    const baseRight = normalize(cross(worldUp, forward));
-    const baseUp = cross(forward, baseRight);
+    // Always keep horizon perfectly level (zero roll/tilt) to prevent motion sickness
+    right = normalize(cross(worldUp, forward));
+    up = cross(forward, right);
 
-    // Gentle smooth athletic bank/roll when sliding wide
-    const clampedRoll = Math.max(-0.055, Math.min(0.055, cameraRollRad));
-    if (Math.abs(clampedRoll) > 1e-4) {
-      const cosR = Math.cos(clampedRoll);
-      const sinR = Math.sin(clampedRoll);
-      right = {
-        x: baseRight.x * cosR + baseUp.x * sinR,
-        y: baseRight.y * cosR + baseUp.y * sinR,
-        z: baseRight.z * cosR + baseUp.z * sinR,
-      };
-      up = {
-        x: baseUp.x * cosR - baseRight.x * sinR,
-        y: baseUp.y * cosR - baseRight.y * sinR,
-        z: baseUp.z * cosR - baseRight.z * sinR,
-      };
-    } else {
-      right = baseRight;
-      up = baseUp;
-    }
-
-    // Wide athletic field of view (gently expanded on narrow portrait screens so sidelines stay clear)
-    const fovDeg = 54 + portraitFactor * 14;
+    // Natural athletic field of view keeping both sidelines cleanly oriented in peripheral vision
+    const fovDeg = 56 + portraitFactor * 12;
     const fovRad = (fovDeg * Math.PI) / 180;
     const verticalFocalLength = (safeH * 0.5) / Math.tan(fovRad * 0.5);
 
@@ -399,10 +380,10 @@ export function computeShotPhysics(
   const postBounceSpeedMps = postBounceSpeedMph * MPH_TO_MPS;
   const postTimeSec = postDist / postBounceSpeedMps;
 
-  // Fast, electric pro match ball pace so you genuinely feel the speed of every serve and drive
-  const MATCH_PACE_SCALE = 0.45;
-  const bounceTimeMs = Math.max(82, Math.round(preTimeSec * 1000 * MATCH_PACE_SCALE));
-  const postBounceTimeMs = Math.max(36, Math.round(postTimeSec * 1000 * MATCH_PACE_SCALE));
+  // Crisp, realistic pro match pace — brisk enough to feel every drive while easy for the eyes to track
+  const MATCH_PACE_SCALE = 0.54;
+  const bounceTimeMs = Math.max(96, Math.round(preTimeSec * 1000 * MATCH_PACE_SCALE));
+  const postBounceTimeMs = Math.max(44, Math.round(postTimeSec * 1000 * MATCH_PACE_SCALE));
   const durationMs = bounceTimeMs + postBounceTimeMs;
 
   // Physical peak height clearing the 0.914m net cleanly

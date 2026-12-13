@@ -1,3 +1,5 @@
+import { CHAMPION_BIOS } from './championBios';
+
 export type ChampionSurface =
   | 'grass'
   | 'clay'
@@ -87,6 +89,7 @@ export interface HallwayChampion {
   id: string;
   index: number;
   name: string;
+  bio: string;
   surface: ChampionSurface;
   handedness: 'Right-handed' | 'Left-handed';
   signatureMove: ChampionSignatureMove;
@@ -775,6 +778,9 @@ export const HALLWAY_CHAMPIONS: HallwayChampion[] = CHAMPION_SEEDS.map((seed, in
     id: slugifyName(name),
     index,
     name,
+    bio:
+      CHAMPION_BIOS[name] ??
+      'Celebrated tennis champion honored across the major tours. Known for memorable match play and signature court style.',
     surface,
     handedness: hand === 'L' ? 'Left-handed' : 'Right-handed',
     signatureMove: move,

@@ -1,3 +1,5 @@
+import type { CreativeRacketSpec } from '../data/champions';
+
 export type ServeZone = 'down_the_t' | 'middle' | 'out_wide';
 
 export type ShotDirection = 'crosscourt' | 'middle' | 'down_the_line' | 'inside_out' | 'inside_in';
@@ -243,6 +245,7 @@ export interface CourtRenderState {
   cameraEyeBobY?: number;
   cameraRecoilZ?: number;
   cameraRollRad?: number;
+  playerRacket?: CreativeRacketSpec | null;
 }
 
 export interface PointLogEntry {

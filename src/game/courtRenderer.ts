@@ -1748,6 +1748,14 @@ function drawFirstPersonProRacket(
   ctx.rotate(angle);
   ctx.globalAlpha = isDictating ? 0.62 : 0.94;
 
+  const customRacket = state.playerRacket ?? null;
+  const framePrimary = customRacket?.framePrimary ?? NEAR_PLAYER_KIT.racketFrame;
+  const frameSecondary = customRacket?.frameSecondary ?? NEAR_PLAYER_KIT.racketAccent;
+  const accentColor = customRacket?.accent ?? NEAR_PLAYER_KIT.racketAccent;
+  const gripColor = customRacket?.gripColor ?? '#EFF4F0';
+  const stringTint = customRacket?.stringTint ?? 'rgba(242, 248, 244, 0.36)';
+  const geom = customRacket?.geometry ?? 'chamfer_box';
+
   // Dual-arc kinetic swing swoosh right on impact
   if (swing > 0.22) {
     const swooshAlpha = (swing - 0.22) / 0.78;
@@ -1767,11 +1775,19 @@ function drawFirstPersonProRacket(
     ctx.restore();
   }
 
-  // Butt cap + carbon handle + white pro overgrip with diagonal spiral wrap seams
+  // Butt cap + carbon handle + custom pro overgrip with diagonal spiral wrap seams
   const gripW = racketScale * 0.125;
-  fillRoundedRect(ctx, -gripW * 0.62, racketScale * 0.04, gripW * 1.24, racketScale * 0.09, 4, '#141B18');
+  fillRoundedRect(
+    ctx,
+    -gripW * 0.62,
+    racketScale * 0.04,
+    gripW * 1.24,
+    racketScale * 0.09,
+    4,
+    customRacket ? frameSecondary : '#141B18'
+  );
   fillRoundedRect(ctx, -gripW * 0.5, -handleLen, gripW, handleLen + racketScale * 0.06, gripW * 0.35, '#1B221F');
-  fillRoundedRect(ctx, -gripW * 0.44, -handleLen * 0.88, gripW * 0.88, handleLen * 0.9, gripW * 0.28, '#EFF4F0');
+  fillRoundedRect(ctx, -gripW * 0.44, -handleLen * 0.88, gripW * 0.88, handleLen * 0.9, gripW * 0.28, gripColor);
 
   ctx.strokeStyle = 'rgba(22, 30, 27, 0.28)';
   ctx.lineWidth = Math.max(1.2, racketScale * 0.012);
@@ -1783,45 +1799,167 @@ function drawFirstPersonProRacket(
     ctx.stroke();
   }
 
-  // Optic lime finishing collar tape
-  fillRoundedRect(ctx, -gripW * 0.48, -handleLen * 0.98, gripW * 0.96, handleLen * 0.12, 2, NEAR_PLAYER_KIT.racketAccent);
+  // Finishing collar tape
+  fillRoundedRect(ctx, -gripW * 0.48, -handleLen * 0.98, gripW * 0.96, handleLen * 0.12, 2, accentColor);
 
-  // Sculpted aerodynamic V-throat struts + metallic highlight + lime stabilizer bridge
+  // Sculpted creative throat architecture matched to the selected Hall of Racquets frame
+  const throatStartY = -handleLen * 0.94;
+  const throatEndY = -(handleLen + throatLen);
   ctx.lineCap = 'round';
-  ctx.strokeStyle = NEAR_PLAYER_KIT.racketFrame;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = framePrimary;
   ctx.lineWidth = Math.max(4.5, racketScale * 0.088);
-  ctx.beginPath();
-  ctx.moveTo(-gripW * 0.14, -handleLen * 0.94);
-  ctx.quadraticCurveTo(-headRx * 0.24, -(handleLen + throatLen * 0.52), -headRx * 0.58, -(handleLen + throatLen));
-  ctx.moveTo(gripW * 0.14, -handleLen * 0.94);
-  ctx.quadraticCurveTo(headRx * 0.24, -(handleLen + throatLen * 0.52), headRx * 0.58, -(handleLen + throatLen));
-  ctx.stroke();
 
-  // Throat graphite specular bevel highlight
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-  ctx.lineWidth = Math.max(1.4, racketScale * 0.02);
-  ctx.beginPath();
-  ctx.moveTo(-gripW * 0.16, -handleLen * 0.96);
-  ctx.quadraticCurveTo(-headRx * 0.26, -(handleLen + throatLen * 0.52), -headRx * 0.56, -(handleLen + throatLen * 0.96));
-  ctx.stroke();
+  if (geom === 'diamond_bridge') {
+    ctx.beginPath();
+    ctx.moveTo(0, throatStartY);
+    ctx.lineTo(-headRx * 0.72, -(handleLen + throatLen * 0.54));
+    ctx.lineTo(-headRx * 0.5, throatEndY);
+    ctx.moveTo(0, throatStartY);
+    ctx.lineTo(headRx * 0.72, -(handleLen + throatLen * 0.54));
+    ctx.lineTo(headRx * 0.5, throatEndY);
+    ctx.stroke();
 
-  // Throat stabilizer bridge bar
-  ctx.strokeStyle = NEAR_PLAYER_KIT.racketAccent;
-  ctx.lineWidth = Math.max(2.8, racketScale * 0.042);
-  ctx.beginPath();
-  ctx.moveTo(-headRx * 0.46, -(handleLen + throatLen * 0.82));
-  ctx.lineTo(headRx * 0.46, -(handleLen + throatLen * 0.82));
-  ctx.stroke();
+    ctx.strokeStyle = frameSecondary;
+    ctx.lineWidth = Math.max(2.8, racketScale * 0.048);
+    ctx.beginPath();
+    ctx.moveTo(-headRx * 0.48, -(handleLen + throatLen * 0.56));
+    ctx.lineTo(0, -(handleLen + throatLen * 0.86));
+    ctx.lineTo(headRx * 0.48, -(handleLen + throatLen * 0.56));
+    ctx.stroke();
+  } else if (geom === 'split_wing') {
+    ctx.beginPath();
+    ctx.moveTo(0, throatStartY);
+    ctx.bezierCurveTo(
+      -headRx * 0.12,
+      -(handleLen + throatLen * 0.38),
+      -headRx * 0.92,
+      -(handleLen + throatLen * 0.62),
+      -headRx * 0.56,
+      throatEndY
+    );
+    ctx.moveTo(0, throatStartY);
+    ctx.bezierCurveTo(
+      headRx * 0.12,
+      -(handleLen + throatLen * 0.38),
+      headRx * 0.92,
+      -(handleLen + throatLen * 0.62),
+      headRx * 0.56,
+      throatEndY
+    );
+    ctx.stroke();
 
-  // Translucent stringbed + crisp 16x19-style pro string grid + V-stencil + vibration dampener
-  ctx.beginPath();
-  ctx.ellipse(0, headCenterY, headRx, headRy, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = accentColor;
+    ctx.lineWidth = Math.max(2.6, racketScale * 0.044);
+    ctx.beginPath();
+    ctx.moveTo(-headRx * 0.46, -(handleLen + throatLen * 0.76));
+    ctx.lineTo(0, -(handleLen + throatLen * 0.62));
+    ctx.lineTo(headRx * 0.46, -(handleLen + throatLen * 0.76));
+    ctx.stroke();
+  } else if (geom === 'hex_twin_spar') {
+    ctx.beginPath();
+    ctx.moveTo(-gripW * 0.28, throatStartY);
+    ctx.lineTo(-headRx * 0.54, throatEndY);
+    ctx.moveTo(gripW * 0.28, throatStartY);
+    ctx.lineTo(headRx * 0.54, throatEndY);
+    ctx.stroke();
+
+    ctx.strokeStyle = frameSecondary;
+    ctx.lineWidth = Math.max(2.6, racketScale * 0.044);
+    ctx.beginPath();
+    ctx.moveTo(-headRx * 0.38, -(handleLen + throatLen * 0.48));
+    ctx.lineTo(headRx * 0.38, -(handleLen + throatLen * 0.48));
+    ctx.moveTo(-headRx * 0.48, -(handleLen + throatLen * 0.82));
+    ctx.lineTo(headRx * 0.48, -(handleLen + throatLen * 0.82));
+    ctx.stroke();
+  } else if (geom === 'tri_spoke') {
+    ctx.strokeStyle = frameSecondary;
+    ctx.beginPath();
+    ctx.moveTo(0, throatStartY);
+    ctx.lineTo(-headRx * 0.56, throatEndY);
+    ctx.moveTo(0, throatStartY);
+    ctx.lineTo(headRx * 0.56, throatEndY);
+    ctx.stroke();
+
+    ctx.strokeStyle = framePrimary;
+    ctx.lineWidth = Math.max(3, racketScale * 0.052);
+    ctx.beginPath();
+    ctx.moveTo(0, -(handleLen + throatLen * 0.14));
+    ctx.lineTo(0, throatEndY - headRy * 0.04);
+    ctx.moveTo(-headRx * 0.42, -(handleLen + throatLen * 0.72));
+    ctx.lineTo(headRx * 0.42, -(handleLen + throatLen * 0.72));
+    ctx.stroke();
+  } else if (geom === 'wave_throat') {
+    ctx.beginPath();
+    ctx.moveTo(0, throatStartY);
+    ctx.quadraticCurveTo(-headRx * 0.78, -(handleLen + throatLen * 0.5), -headRx * 0.5, throatEndY);
+    ctx.moveTo(0, throatStartY);
+    ctx.quadraticCurveTo(headRx * 0.78, -(handleLen + throatLen * 0.5), headRx * 0.5, throatEndY);
+    ctx.stroke();
+
+    ctx.strokeStyle = frameSecondary;
+    ctx.lineWidth = Math.max(2.6, racketScale * 0.044);
+    ctx.beginPath();
+    ctx.moveTo(0, -(handleLen + throatLen * 0.1));
+    ctx.lineTo(0, throatEndY);
+    ctx.stroke();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(-gripW * 0.14, throatStartY);
+    ctx.quadraticCurveTo(-headRx * 0.24, -(handleLen + throatLen * 0.52), -headRx * 0.58, throatEndY);
+    ctx.moveTo(gripW * 0.14, throatStartY);
+    ctx.quadraticCurveTo(headRx * 0.24, -(handleLen + throatLen * 0.52), headRx * 0.58, throatEndY);
+    ctx.stroke();
+
+    // Throat graphite specular bevel highlight
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = Math.max(1.4, racketScale * 0.02);
+    ctx.beginPath();
+    ctx.moveTo(-gripW * 0.16, -handleLen * 0.96);
+    ctx.quadraticCurveTo(-headRx * 0.26, -(handleLen + throatLen * 0.52), -headRx * 0.56, -(handleLen + throatLen * 0.96));
+    ctx.stroke();
+
+    // Throat stabilizer bridge bar
+    ctx.strokeStyle = customRacket ? frameSecondary : accentColor;
+    ctx.lineWidth = Math.max(2.8, racketScale * 0.042);
+    ctx.beginPath();
+    ctx.moveTo(-headRx * 0.46, -(handleLen + throatLen * 0.82));
+    ctx.lineTo(headRx * 0.46, -(handleLen + throatLen * 0.82));
+    ctx.stroke();
+  }
+
+  // Creative hoop contour (faceted, aerodynamic teardrop, or classic oval)
+  const traceHeadHoop = (rx: number, ry: number) => {
+    ctx.beginPath();
+    if (customRacket && (geom === 'hex_twin_spar' || geom === 'aero_facet')) {
+      const pts = 12;
+      for (let i = 0; i < pts; i++) {
+        const a = (i / pts) * Math.PI * 2 - Math.PI / 2;
+        const boost = i % 3 === 0 ? 1.035 : 0.99;
+        const px = Math.cos(a) * rx * boost;
+        const py = headCenterY + Math.sin(a) * ry * boost;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+    } else if (customRacket && geom === 'split_wing') {
+      ctx.moveTo(0, headCenterY - ry);
+      ctx.bezierCurveTo(rx * 1.12, headCenterY - ry * 0.95, rx * 1.04, headCenterY + ry * 0.45, 0, headCenterY + ry);
+      ctx.bezierCurveTo(-rx * 1.04, headCenterY + ry * 0.45, -rx * 1.12, headCenterY - ry * 0.95, 0, headCenterY - ry);
+      ctx.closePath();
+    } else {
+      ctx.ellipse(0, headCenterY, rx, ry, 0, 0, Math.PI * 2);
+    }
+  };
+
+  // Translucent stringbed + crisp 16x19-style pro string grid + vibration dampener
+  traceHeadHoop(headRx, headRy);
   ctx.fillStyle = 'rgba(244, 250, 246, 0.09)';
   ctx.fill();
 
   ctx.save();
   ctx.clip();
-  ctx.strokeStyle = 'rgba(242, 248, 244, 0.36)';
+  ctx.strokeStyle = stringTint;
   ctx.lineWidth = Math.max(0.8, racketScale * 0.0085);
   const cols = 5;
   const rows = 7;
@@ -1840,44 +1978,45 @@ function drawFirstPersonProRacket(
     ctx.stroke();
   }
 
-  // Pro V-stencil emblem on strings
-  ctx.strokeStyle = NEAR_PLAYER_KIT.racketAccent;
-  ctx.globalAlpha *= 0.62;
-  ctx.lineWidth = Math.max(2.2, racketScale * 0.026);
-  ctx.lineJoin = 'round';
-  ctx.beginPath();
-  ctx.moveTo(-headRx * 0.34, headCenterY - headRy * 0.24);
-  ctx.lineTo(0, headCenterY + headRy * 0.25);
-  ctx.lineTo(headRx * 0.34, headCenterY - headRy * 0.24);
-  ctx.stroke();
-  ctx.globalAlpha = isDictating ? 0.62 : 0.94;
+  // Default VTennis V-stencil only on default stock frame (Hall of Racquets frames stay pure & logo-free!)
+  if (!customRacket) {
+    ctx.strokeStyle = accentColor;
+    ctx.globalAlpha *= 0.62;
+    ctx.lineWidth = Math.max(2.2, racketScale * 0.026);
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-headRx * 0.34, headCenterY - headRy * 0.24);
+    ctx.lineTo(0, headCenterY + headRy * 0.25);
+    ctx.lineTo(headRx * 0.34, headCenterY - headRy * 0.24);
+    ctx.stroke();
+    ctx.globalAlpha = isDictating ? 0.62 : 0.94;
+  }
 
   // Silicone vibration dampener tucked above throat
   ctx.beginPath();
   ctx.ellipse(0, headCenterY + headRy * 0.72, racketScale * 0.044, racketScale * 0.032, 0, 0, Math.PI * 2);
-  ctx.fillStyle = NEAR_PLAYER_KIT.racketAccent;
+  ctx.fillStyle = accentColor;
   ctx.fill();
   ctx.strokeStyle = '#121917';
   ctx.lineWidth = 1;
   ctx.stroke();
   ctx.restore();
 
-  // Outer sculpted graphite hoop frame
-  ctx.beginPath();
-  ctx.ellipse(0, headCenterY, headRx, headRy, 0, 0, Math.PI * 2);
-  ctx.strokeStyle = NEAR_PLAYER_KIT.racketFrame;
+  // Outer sculpted hoop frame
+  traceHeadHoop(headRx, headRy);
+  ctx.strokeStyle = framePrimary;
   ctx.lineWidth = Math.max(5.5, racketScale * 0.088);
   ctx.stroke();
 
   // Protective top-hoop grommet bumper guard
   ctx.beginPath();
   ctx.ellipse(0, headCenterY, headRx * 1.03, headRy * 1.02, 0, -Math.PI * 0.8, -Math.PI * 0.2);
-  ctx.strokeStyle = '#0C1210';
-  ctx.lineWidth = Math.max(3, racketScale * 0.046);
+  ctx.strokeStyle = customRacket ? accentColor : '#0C1210';
+  ctx.lineWidth = Math.max(2.6, racketScale * 0.038);
   ctx.stroke();
 
   // Side accent striping (3 & 9 o'clock)
-  ctx.strokeStyle = NEAR_PLAYER_KIT.racketAccent;
+  ctx.strokeStyle = customRacket ? frameSecondary : accentColor;
   ctx.lineWidth = Math.max(2.6, racketScale * 0.042);
   ctx.beginPath();
   ctx.ellipse(0, headCenterY, headRx, headRy, 0, -Math.PI * 0.16, Math.PI * 0.2);
@@ -2775,6 +2914,13 @@ export function renderCourtFrame(
   if (isFirstPerson) {
     drawFirstPersonProRacket(ctx, width, height, state, animTimeMs);
   } else {
+    const nearKit = state.playerRacket
+      ? {
+          ...NEAR_PLAYER_KIT,
+          racketFrame: state.playerRacket.framePrimary,
+          racketAccent: state.playerRacket.accent,
+        }
+      : NEAR_PLAYER_KIT;
     drawAthletePlayer(
       ctx,
       project,
@@ -2787,7 +2933,7 @@ export function renderCourtFrame(
       state.playerSplitStep ?? 0,
       state.ball ? state.ball.x : null,
       'Right-handed',
-      NEAR_PLAYER_KIT,
+      nearKit,
       animTimeMs,
       state.playerSlide,
       state.playerScramble ?? 0,

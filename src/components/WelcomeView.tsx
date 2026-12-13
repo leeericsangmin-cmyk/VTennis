@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Compass,
   Download,
+  LayoutGrid,
   MoreVertical,
   PlusSquare,
   Share,
@@ -17,6 +18,8 @@ import { usePWAInstall } from '../hooks/usePWAInstall';
 interface WelcomeViewProps {
   onSelectNewcomer: () => void;
   onSelectTennisLover: () => void;
+  onOpenHallOfRacquets: () => void;
+  selectedRacquetName?: string | null;
   onOpenGuide: () => void;
 }
 
@@ -34,6 +37,8 @@ function detectDefaultPlatform(isIOS: boolean): GuidePlatform {
 export function WelcomeView({
   onSelectNewcomer,
   onSelectTennisLover,
+  onOpenHallOfRacquets,
+  selectedRacquetName = null,
   onOpenGuide,
 }: WelcomeViewProps) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
@@ -109,10 +114,29 @@ export function WelcomeView({
                 Tennis Lover
               </div>
               <div className="mt-0.5 text-xs text-[#D8C284] leading-snug">
-                Walk the Hallway of Champions, gear tables &amp; selfies
+                Walk the Hall of Champions, portraits, gear &amp; selfies
               </div>
             </div>
             <Compass className="w-4 h-4 text-[#DCF218] shrink-0" />
+          </button>
+
+          {/* Hall of Racquets -> Iconic Creative Frames Selectable for Gameplay */}
+          <button
+            type="button"
+            onClick={onOpenHallOfRacquets}
+            className="w-full min-h-[58px] px-4 py-3 rounded-xl bg-white hover:bg-[#EFF2EC] active:bg-[#E7EBE3] text-[#141816] border border-neutral-300/90 transition-colors flex items-center justify-between gap-3 cursor-pointer"
+          >
+            <div className="min-w-0">
+              <div className="text-sm font-semibold tracking-tight text-[#141816]">
+                Hall of Racquets
+              </div>
+              <div className="mt-0.5 text-xs text-[#56605B] leading-snug truncate">
+                {selectedRacquetName
+                  ? `Equipped: ${selectedRacquetName} · Browse iconic frames`
+                  : 'Explore iconic frames & choose one to play with'}
+              </div>
+            </div>
+            <LayoutGrid className="w-4 h-4 text-[#1E4D3B] shrink-0" />
           </button>
         </section>
 

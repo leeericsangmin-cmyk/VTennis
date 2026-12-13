@@ -1222,7 +1222,7 @@ function drawAnimatedHallwayCharacter(
  * Draws the favorite-surface tabletop texture (manicured grass, crushed red clay,
  * tournament blue/night/deco-turf hard court) with authentic court chalk/tape lines.
  */
-function drawSurfaceTabletop(
+export function drawSurfaceTabletop(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -1874,7 +1874,7 @@ function drawChampionAlcove(
  * (wood-paneled walls, marble runner floor, coffered ceiling beams, warm gallery sconces,
  * and distant perspective portrait bays gliding past as the user walks).
  */
-function drawHallwayArchitecture(
+export function drawHallwayArchitecture(
   ctx: CanvasRenderingContext2D,
   W: number,
   H: number,
@@ -2138,6 +2138,36 @@ export function renderHallwayFrame(
   vig.addColorStop(1, 'rgba(5, 9, 8, 0.48)');
   ctx.fillStyle = vig;
   ctx.fillRect(0, 0, width, height);
+}
+
+/**
+ * Exact hit-test for the centered framed portrait in the Hallway of Champions
+ * so users can click/tap the portrait to learn more about the champion.
+ */
+export function hitTestHallwayPortrait(
+  x: number,
+  y: number,
+  width: number,
+  height: number
+): boolean {
+  const isCompact = width < 640;
+  const topSafe = isCompact ? 62 : 70;
+  const bottomSafe = isCompact ? 158 : 138;
+  const usableH = Math.max(260, height - topSafe - bottomSafe);
+  const baseAlcoveW = Math.min(width * (isCompact ? 0.94 : 0.62), usableH * 1.05);
+
+  const portraitW = Math.min(baseAlcoveW * 0.62, usableH * 0.44);
+  const portraitH = portraitW * 1.18;
+  const portraitX = width * 0.5 - portraitW / 2;
+  const portraitY = topSafe + usableH * 0.065;
+  const pad = 12;
+
+  return (
+    x >= portraitX - pad &&
+    x <= portraitX + portraitW + pad &&
+    y >= portraitY - pad &&
+    y <= portraitY + portraitH + pad
+  );
 }
 
 /**

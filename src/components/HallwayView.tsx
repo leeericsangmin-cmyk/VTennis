@@ -12,6 +12,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  LayoutGrid,
   Play,
   Search,
   Share2,
@@ -20,6 +21,7 @@ import {
 import { HALLWAY_CHAMPIONS, type HallwayChampion } from '../data/champions';
 import { prepareHDCanvas } from '../game/courtRenderer';
 import {
+  hitTestHallwayPortrait,
   renderChampionSelfieCard,
   renderHallwayFrame,
   SELFIE_DIMENSION_OPTIONS,
@@ -29,18 +31,25 @@ import {
 interface HallwayViewProps {
   onBack: () => void;
   onPlayChampion: (champion: HallwayChampion) => void;
+  onOpenHallOfRacquets?: () => void;
 }
 
-export function HallwayView({ onBack, onPlayChampion }: HallwayViewProps) {
+export function HallwayView({
+  onBack,
+  onPlayChampion,
+  onOpenHallOfRacquets,
+}: HallwayViewProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [activeIndex, setActiveIndex] = useState(0);
   const [sliderValue, setSliderValue] = useState(0);
   const [isShutterFlashing, setIsShutterFlashing] = useState(false);
 
-  // Quick Player Finder state (effortless navigation across all 200 players)
+  // Quick Player Finder & Portrait Bio state
   const [showPlayerFinder, setShowPlayerFinder] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [inspectedChampion, setInspectedChampion] = useState<HallwayChampion | null>(null);
+  const [isHoveringPortrait, setIsHoveringPortrait] = useState(false);
 
   // Social Media Selfie Studio state (pure text-free portrait + gear photo)
   const [showSelfieModal, setShowSelfieModal] = useState(false);
@@ -56,7 +65,12 @@ export function HallwayView({ onBack, onPlayChampion }: HallwayViewProps) {
   const walkPhaseRef = useRef(0);
   const animTimeRef = useRef(0);
   const isScrubbingRef = useRef(false);
-  const dragStartRef = useRef<{ x: number; startPos: number } | null>(null);
+  const dragStartRef = useRef<{
+    x: number;
+    y: number;
+    startPos: number;
+    moved: boolean;
+  } | null>(null);
   const reducedMotionRef = useRef(
     typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
@@ -99,10 +113,11 @@ export function HallwayView({ onBack, onPlayChampion }: HallwayViewProps) {
   // Keyboard navigation (Left/Right arrows to walk down the hallway, Esc to close modals)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (showSelfieModal || showPlayerFinder) {
+      if (showSelfieModal || showPlayerFinder || inspectedChampion) {
         if (e.key === 'Escape') {
           setShowSelfieModal(false);
           setShowPlayerFinder(false);
+          setInspectedChampion(null);
         }
         return;
       }
@@ -116,7 +131,7 @@ export function HallwayView({ onBack, onPlayChampion }: HallwayViewProps) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [goToIndex, showPlayerFinder, showSelfieModal]);
+  }, [goToIndex, inspectedChampion, showPlayerFinder, showSelfieModal]);
 
   // 60fps First-Person Walking Hallway Animation Loop (O(1) constant render time for all 200 players)
   useEffect(() => {
@@ -178,18 +193,38 @@ export function HallwayView({ onBack, onPlayChampion }: HallwayViewProps) {
     setSelfieDataUrl(url);
   }, [activeChampion, capturedTimeMs, selfieFormat, showSelfieModal]);
 
-  // Touch/Mouse horizontal swipe on the hallway canvas to walk smoothly between portraits
+  // Touch/Mouse horizontal swipe on the hallway canvas (and click-portrait to learn more)
   const handleCanvasPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (showSelfieModal || showPlayerFinder) return;
+    if (showSelfieModal || showPlayerFinder || inspectedChampion) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     isScrubbingRef.current = true;
-    dragStartRef.current = { x: e.clientX, startPos: targetPosRef.current };
+    dragStartRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      startPos: targetPosRef.current,
+      moved: false,
+    };
     e.currentTarget.setPointerCapture(e.pointerId);
   };
 
   const handleCanvasPointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const localX = e.clientX - rect.left;
+    const localY = e.clientY - rect.top;
+
     const drag = dragStartRef.current;
-    if (!drag) return;
+    if (!drag) {
+      setIsHoveringPortrait(hitTestHallwayPortrait(localX, localY, rect.width, rect.height));
+      return;
+    }
+
+    const dx = Math.abs(e.clientX - drag.x);
+    const dy = Math.abs(e.clientY - drag.y);
+    if (dx > 8 || dy > 8) {
+      drag.moved = true;
+    }
+    if (!drag.moved) return;
+
     const width = Math.max(300, window.innerWidth);
     const deltaNorm = (drag.x - e.clientX) / (width * 0.58);
     const nextPos = Math.max(0, Math.min(maxIdx, drag.startPos + deltaNorm));
@@ -197,10 +232,24 @@ export function HallwayView({ onBack, onPlayChampion }: HallwayViewProps) {
     setSliderValue(nextPos);
   };
 
-  const handleCanvasPointerUp = () => {
-    if (!dragStartRef.current) return;
+  const handleCanvasPointerUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    const drag = dragStartRef.current;
+    if (!drag) return;
     dragStartRef.current = null;
     isScrubbingRef.current = false;
+
+    if (!drag.moved) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const localX = e.clientX - rect.left;
+      const localY = e.clientY - rect.top;
+      if (hitTestHallwayPortrait(localX, localY, rect.width, rect.height)) {
+        const currentIdx = Math.max(0, Math.min(maxIdx, Math.round(cameraPosRef.current)));
+        goToIndex(currentIdx);
+        setInspectedChampion(HALLWAY_CHAMPIONS[currentIdx] ?? activeChampion);
+        return;
+      }
+    }
+
     const snapped = Math.max(0, Math.min(maxIdx, Math.round(targetPosRef.current)));
     goToIndex(snapped);
   };
@@ -287,7 +336,9 @@ export function HallwayView({ onBack, onPlayChampion }: HallwayViewProps) {
         onPointerMove={handleCanvasPointerMove}
         onPointerUp={handleCanvasPointerUp}
         onPointerCancel={handleCanvasPointerUp}
-        className="absolute inset-0 w-full h-full block touch-none cursor-grab active:cursor-grabbing"
+        className={`absolute inset-0 w-full h-full block touch-none ${
+          isHoveringPortrait ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'
+        }`}
       />
 
       {/* Brief Camera Shutter Flash on Selfie Capture */}
@@ -318,8 +369,21 @@ export function HallwayView({ onBack, onPlayChampion }: HallwayViewProps) {
           </span>
         </div>
 
-        {/* Right Actions: Find Legend + Play Tiebreak */}
+        {/* Right Actions: Hall of Racquets + Find Legend + Play Tiebreak */}
         <div className="pointer-events-auto flex items-center gap-1.5 bg-[#0D1412]/78 backdrop-blur-md border border-white/12 rounded-lg p-1 shadow-lg shrink-0">
+          {onOpenHallOfRacquets && (
+            <button
+              type="button"
+              onClick={onOpenHallOfRacquets}
+              aria-label="Open Hall of Racquets"
+              className="min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-md text-white/85 hover:text-white hover:bg-white/10 text-xs font-medium transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <LayoutGrid className="w-3.5 h-3.5 text-[#D8C284]" />
+              <span className="hidden md:inline">Hall of Racquets</span>
+              <span className="md:hidden">Racquets</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => {
@@ -344,11 +408,11 @@ export function HallwayView({ onBack, onPlayChampion }: HallwayViewProps) {
         </div>
       </header>
 
-      {/* Bottom Floating Hallway Navigation: Simple Player Name + Slide Bar + Selfie Action */}
+      {/* Bottom Floating Hallway Navigation: Simple Player Name + Portrait Hint + Slide Bar + Selfie Action */}
       <footer className="pointer-events-none absolute bottom-0 inset-x-0 z-20 pb-[calc(0.65rem+env(safe-area-inset-bottom,0px))] sm:pb-4 px-2.5 sm:px-4">
         <div className="pointer-events-auto max-w-2xl mx-auto bg-[#0D1412]/84 backdrop-blur-md border border-white/12 rounded-xl px-3 sm:px-4 py-2.5 sm:py-3 shadow-2xl">
-          {/* Simple Player Name & Position Counter (No Descriptions or Taglines) */}
-          <div className="flex items-center justify-between gap-2 mb-2">
+          {/* Simple Player Name & Position Counter */}
+          <div className="flex items-center justify-between gap-2 mb-1">
             <span className="text-sm sm:text-[15px] font-semibold tracking-tight text-white truncate">
               {activeChampion.name}
             </span>
@@ -362,6 +426,16 @@ export function HallwayView({ onBack, onPlayChampion }: HallwayViewProps) {
               className="font-mono text-[11px] text-[#DCF218]/90 hover:text-[#DCF218] tabular-nums whitespace-nowrap shrink-0 cursor-pointer"
             >
               {activeIndex + 1} / {HALLWAY_CHAMPIONS.length}
+            </button>
+          </div>
+
+          <div className="mb-2">
+            <button
+              type="button"
+              onClick={() => setInspectedChampion(activeChampion)}
+              className="text-[11px] sm:text-xs text-[#D8C284] hover:text-[#F5E4AE] transition-colors text-left cursor-pointer"
+            >
+              Click the portrait to learn more about the champion
             </button>
           </div>
 
@@ -608,6 +682,65 @@ export function HallwayView({ onBack, onPlayChampion }: HallwayViewProps) {
                   <span>Share Post</span>
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Champion Bio Modal (2-sentence highlight under 150 chars when clicking the portrait) */}
+      {inspectedChampion && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="champion-bio-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 backdrop-blur-xs p-3 sm:p-4"
+          onClick={() => setInspectedChampion(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-xl bg-[#131C19] border border-white/15 text-[#F4F6F4] p-4 sm:p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <h2
+                id="champion-bio-title"
+                className="text-lg font-semibold tracking-tight text-white"
+              >
+                {inspectedChampion.name}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setInspectedChampion(null)}
+                aria-label="Close champion summary"
+                className="p-2 -m-1 text-white/60 hover:text-white transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="mt-3 text-sm text-white/85 leading-relaxed">
+              {inspectedChampion.bio}
+            </p>
+
+            <div className="mt-4 pt-3.5 border-t border-white/10 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setInspectedChampion(null)}
+                className="min-h-[42px] px-3 py-2 rounded-lg border border-white/20 hover:bg-white/10 text-white text-xs sm:text-sm font-medium transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = inspectedChampion;
+                  setInspectedChampion(null);
+                  onPlayChampion(target);
+                }}
+                className="min-h-[42px] px-3 py-2 rounded-lg bg-[#DCF218] hover:bg-[#cde312] text-[#111715] text-xs sm:text-sm font-semibold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>Play Tiebreak</span>
+              </button>
             </div>
           </div>
         </div>

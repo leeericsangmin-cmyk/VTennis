@@ -8,11 +8,14 @@ import {
 } from 'react';
 import {
   ArrowLeft,
+  ArrowRight,
   BookOpen,
   Check,
+  Compass,
   Download,
   Eye,
   Focus,
+  LayoutGrid,
   MoreHorizontal,
   RotateCcw,
   Share2,
@@ -23,6 +26,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import type { HallRacquet } from '../data/racquets';
 import type {
   ActiveBallFlight,
   AIOpponentProfile,
@@ -99,15 +103,18 @@ interface MatchViewProps {
   opponent: AIOpponentProfile;
   opponents: AIOpponentProfile[];
   onSelectOpponent: (opponent: AIOpponentProfile) => void;
+  selectedRacquet?: HallRacquet | null;
+  isNewcomer?: boolean;
   initialGuideMode?: boolean;
   backLabel?: string;
   onBack: () => void;
   onOpenHallway?: () => void;
+  onOpenHallOfRacquets?: () => void;
 }
 
 const DECISION_WINDOW_MS = 8000;
-const TOSS_DURATION_MS = 270;
-const READY_DURATION_MS = 135;
+const TOSS_DURATION_MS = 340;
+const READY_DURATION_MS = 180;
 const SECOND_SERVE_DELAY_MS = 900;
 const CAMERA_MODE_STORAGE_KEY = 'vtennis_camera_mode_v2';
 const MAX_COURT_PARTICLES = 22;
@@ -327,10 +334,13 @@ export function MatchView({
   opponent,
   opponents,
   onSelectOpponent,
+  selectedRacquet = null,
+  isNewcomer = false,
   initialGuideMode = false,
   backLabel = 'Home',
   onBack,
   onOpenHallway,
+  onOpenHallOfRacquets,
 }: MatchViewProps) {
   const [score, setScore] = useState<MatchScore>(createInitialScore);
   const [phase, setPhase] = useState<MatchPhase>('POINT_CONFIRM');
@@ -406,6 +416,7 @@ export function MatchView({
   const cameraLookXRef = useRef(0);
   const cameraLookYRef = useRef(0.72);
   const cameraRollRef = useRef(0);
+  const selectedRacquetRef = useRef<HallRacquet | null>(selectedRacquet);
   const aiTossElapsedRef = useRef(0);
   const readyElapsedRef = useRef(0);
 
@@ -615,6 +626,10 @@ export function MatchView({
   useEffect(() => {
     guideModeRef.current = guideMode;
   }, [guideMode]);
+
+  useEffect(() => {
+    selectedRacquetRef.current = selectedRacquet;
+  }, [selectedRacquet]);
 
   useEffect(() => {
     isOverlayPausedRef.current = activeGuideTip !== null || showOpponentPicker || showShareModal;
@@ -3631,9 +3646,10 @@ export function MatchView({
       const activeBall = ballPosRef.current;
 
       if (activeCamMode === 'first_person') {
+        // Gimbal-stabilized eye tracking: smooth glide across court without jarring snaps
         const targetEyeX = playerPosRef.current.x;
         const targetEyeZ = playerPosRef.current.z;
-        const eyeLerp = 1 - Math.exp((-12.5 * dt) / 1000);
+        const eyeLerp = 1 - Math.exp((-6.5 * dt) / 1000);
         cameraFocusRef.current.x += (targetEyeX - cameraFocusRef.current.x) * eyeLerp;
         cameraFocusRef.current.z += (targetEyeZ - cameraFocusRef.current.z) * eyeLerp;
 
@@ -3642,54 +3658,53 @@ export function MatchView({
         const isOutgoingBall =
           curPhase === 'BALL_IN_FLIGHT' && flightRef.current?.actor === 'player' && activeBall !== null;
 
+        // Gentle, horizon-locked gaze lead: tracks the ball subtly while keeping court center anchored
         let targetLookX = 0;
         let targetLookY = 0.72;
-        let gazeSpeed = 8.0;
+        let gazeSpeed = 4.2;
 
         if (isStaticOverview) {
-          targetLookX = aiPosRef.current.x * 0.25;
-          targetLookY = 0.78;
+          targetLookX = aiPosRef.current.x * 0.14;
+          targetLookY = 0.74;
+          gazeSpeed = 3.6;
         } else if (isReviewingPaths) {
           // Center cleanly so all highlighted court sections are framed symmetrically
-          targetLookX = isDictatingPhase ? 0 : aiPosRef.current.x * 0.32;
-          targetLookY = 0.68;
-          gazeSpeed = 9.0;
+          targetLookX = isDictatingPhase ? 0 : aiPosRef.current.x * 0.16;
+          targetLookY = 0.7;
+          gazeSpeed = 4.4;
         } else if (curPhase === 'AI_SERVE_TOSS' && aiTossBall) {
-          // Eyes follow the opponent's serve toss upward
-          targetLookX = Math.max(-4.5, Math.min(4.5, aiTossBall.x * 0.68));
-          targetLookY = Math.max(0.75, Math.min(2.25, aiTossBall.y * 0.72 + 0.18));
-          gazeSpeed = 10.5;
+          // Subtle upward glance toward serve toss without tilting horizon wildly
+          targetLookX = Math.max(-1.8, Math.min(1.8, aiTossBall.x * 0.34));
+          targetLookY = Math.max(0.72, Math.min(1.02, 0.72 + (aiTossBall.y - 1.2) * 0.14));
+          gazeSpeed = 4.2;
         } else if (isIncomingBall && activeBall) {
-          // Active First-Person eye tracking locking smoothly toward the incoming ball in 3D!
+          // Smooth, comfortable focus shift toward the incoming ball (never whips sidelines out of view)
           const approach = Math.max(0, Math.min(1, (12 - activeBall.z) / 22));
           targetLookX = Math.max(
-            -5.0,
-            Math.min(5.0, activeBall.x * (0.76 + approach * 0.16) + aiPosRef.current.x * 0.08 * (1 - approach))
+            -2.4,
+            Math.min(2.4, activeBall.x * (0.34 + approach * 0.1) + aiPosRef.current.x * 0.06 * (1 - approach))
           );
-          targetLookY = Math.max(0.32, Math.min(2.35, activeBall.y * 0.68 + 0.18));
-          gazeSpeed = 13.5;
+          targetLookY = Math.max(0.64, Math.min(1.04, 0.72 + (activeBall.y - 1.0) * 0.12));
+          gazeSpeed = 5.0;
         } else if (isOutgoingBall && activeBall) {
           targetLookX = Math.max(
-            -4.4,
-            Math.min(4.4, activeBall.x * 0.56 + aiPosRef.current.x * 0.28)
+            -2.1,
+            Math.min(2.1, activeBall.x * 0.28 + aiPosRef.current.x * 0.14)
           );
-          targetLookY = Math.max(0.55, Math.min(2.15, activeBall.y * 0.45 + 0.45));
-          gazeSpeed = 9.5;
+          targetLookY = Math.max(0.66, Math.min(1.02, 0.72 + (activeBall.y - 1.0) * 0.1));
+          gazeSpeed = 4.4;
         } else {
-          targetLookX = Math.max(-3.6, Math.min(3.6, aiPosRef.current.x * 0.42));
-          targetLookY = 0.75;
+          targetLookX = Math.max(-1.8, Math.min(1.8, aiPosRef.current.x * 0.22));
+          targetLookY = 0.72;
+          gazeSpeed = 3.8;
         }
 
         const lookLerp = 1 - Math.exp((-gazeSpeed * dt) / 1000);
         cameraLookXRef.current += (targetLookX - cameraLookXRef.current) * lookLerp;
         cameraLookYRef.current += (targetLookY - cameraLookYRef.current) * lookLerp;
 
-        const targetRoll =
-          !prefersReducedMotionRef.current && !isReviewingPaths
-            ? -playerSlideRef.current.dir * playerSlideRef.current.intensity * 0.038
-            : 0;
-        const rollLerp = 1 - Math.exp((-10 * dt) / 1000);
-        cameraRollRef.current += (targetRoll - cameraRollRef.current) * rollLerp;
+        // Keep horizon strictly level (zero roll) for comfortable, dizziness-free first-person play
+        cameraRollRef.current = 0;
       } else {
         const isFollow = activeCamMode === 'follow';
         const targetCamX =
@@ -3718,30 +3733,26 @@ export function MatchView({
         cameraRollRef.current = 0;
       }
 
-      // Smoothly damped first-person head-bob, slide dip, & strike recoil (zero camera snap on slide)
-      const playerSpeedMag = Math.hypot(playerVelRef.current.vx, playerVelRef.current.vz);
+      // Vestibulo-ocular stabilized eye height: zero running head-bob or split-step jolt,
+      // only an ultra-gentle slide dip and whisper-soft strike weight
       const pSlideInt = playerSlideRef.current.intensity;
       const pSlideEase = pSlideInt * pSlideInt * (3 - 2 * pSlideInt);
       const slideDipY =
         activeCamMode === 'first_person' && !prefersReducedMotionRef.current && !isReviewingPaths
-          ? -pSlideEase * 0.16
+          ? -pSlideEase * 0.045
           : 0;
       const targetEyeBobY =
         activeCamMode === 'first_person'
           ? isReviewingPaths
-            ? 0.12
-            : !prefersReducedMotionRef.current
-              ? Math.sin(playerStridePhaseRef.current) * Math.min(0.042, playerSpeedMag * 0.0055) * (1 - pSlideEase * 0.85) +
-                Math.sin(playerSplitStepRef.current * Math.PI) * 0.055 +
-                slideDipY
-              : 0
+            ? 0.04
+            : slideDipY
           : 0;
-      const bobLerp = 1 - Math.exp((-10.5 * dt) / 1000);
+      const bobLerp = 1 - Math.exp((-5.5 * dt) / 1000);
       cameraEyeBobYRef.current += (targetEyeBobY - cameraEyeBobYRef.current) * bobLerp;
       const cameraEyeBobY = cameraEyeBobYRef.current;
       const cameraRecoilZ =
         activeCamMode === 'first_person' && !prefersReducedMotionRef.current
-          ? cameraRecoilRef.current * 0.28
+          ? cameraRecoilRef.current * 0.04
           : 0;
 
       // Build on-court interactive zone metadata and mark minimal-error option(s) with isSafest
@@ -3858,6 +3869,7 @@ export function MatchView({
                 : curPhase === 'PLAYER_SERVE_CHOOSE'
                   ? 'serve_player'
                   : null,
+            playerRacket: selectedRacquetRef.current?.spec ?? null,
           };
 
           lastRenderStateRef.current = renderState;
@@ -4165,6 +4177,18 @@ export function MatchView({
               <Users className="w-3.5 h-3.5" />
               <span className="hidden lg:inline">Opponents</span>
             </button>
+            {onOpenHallOfRacquets && (
+              <button
+                type="button"
+                onClick={onOpenHallOfRacquets}
+                aria-label="Open Hall of Racquets"
+                title={selectedRacquet ? `Racquet: ${selectedRacquet.name}` : 'Hall of Racquets'}
+                className="inline-flex items-center justify-center gap-1 min-h-[30px] px-1.5 text-xs font-medium text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded"
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                <span className="hidden lg:inline">Racquets</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleToggleGuideMode}
@@ -4245,6 +4269,34 @@ export function MatchView({
                 <Users className="w-3.5 h-3.5 text-white/70" />
                 <span>Opponents</span>
               </button>
+              {onOpenHallOfRacquets && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowCompactMenu(false);
+                    onOpenHallOfRacquets();
+                  }}
+                  className="w-full px-3 py-2.5 text-left text-xs font-medium text-white/90 hover:bg-white/10 flex items-center gap-2.5 cursor-pointer"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5 text-[#D8C284]" />
+                  <span>Hall of Racquets</span>
+                </button>
+              )}
+              {onOpenHallway && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowCompactMenu(false);
+                    onOpenHallway();
+                  }}
+                  className="w-full px-3 py-2.5 text-left text-xs font-medium text-white/90 hover:bg-white/10 flex items-center gap-2.5 cursor-pointer"
+                >
+                  <Compass className="w-3.5 h-3.5 text-[#D8C284]" />
+                  <span>Hall of Champions</span>
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"
@@ -4386,6 +4438,24 @@ export function MatchView({
               points. Tap any highlighted court section to direct your shot.
             </p>
 
+            {selectedRacquet && (
+              <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-white/65">
+                <span className="truncate">
+                  Equipped racquet:{' '}
+                  <strong className="font-semibold text-[#DCF218]">{selectedRacquet.name}</strong>
+                </span>
+                {onOpenHallOfRacquets && (
+                  <button
+                    type="button"
+                    onClick={onOpenHallOfRacquets}
+                    className="text-[#D8C284] hover:text-[#F5E4AE] font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Change
+                  </button>
+                )}
+              </div>
+            )}
+
             {guideMode && (
               <p className="mt-2 text-[11px] font-medium text-[#DCF218]">
                 Interactive Guide is On — play will pause at key moments to explain controls.
@@ -4502,6 +4572,51 @@ export function MatchView({
                 Opponent
               </button>
             </div>
+
+            {/* Post-Match Gallery Exploration Section (especially welcoming for Newcomers) */}
+            {(onOpenHallway || onOpenHallOfRacquets) && (
+              <div className="mt-4 pt-3.5 border-t border-white/12">
+                <div className="text-xs font-semibold tracking-tight text-white">
+                  {isNewcomer ? 'Discover Tennis Greats' : 'Explore the Galleries'}
+                </div>
+                <p className="mt-0.5 text-[11px] sm:text-xs text-white/65 leading-relaxed">
+                  Walk the Hall of Champions to explore 200 legendary players, or pick a custom
+                  frame in the Hall of Racquets.
+                </p>
+                <div className="mt-2.5 flex flex-col gap-2">
+                  {onOpenHallway && (
+                    <button
+                      type="button"
+                      onClick={onOpenHallway}
+                      className="w-full min-h-[42px] px-3.5 py-2 rounded-md bg-[#1E4D3B] hover:bg-[#25604A] text-white text-xs sm:text-sm font-semibold transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2 truncate">
+                        <Compass className="w-4 h-4 text-[#DCF218] shrink-0" />
+                        <span className="truncate">Explore Hall of Champions</span>
+                      </span>
+                      <ArrowRight className="w-4 h-4 text-[#DCF218] shrink-0" />
+                    </button>
+                  )}
+                  {onOpenHallOfRacquets && (
+                    <button
+                      type="button"
+                      onClick={onOpenHallOfRacquets}
+                      className="w-full min-h-[40px] px-3.5 py-2 rounded-md border border-white/15 bg-white/[0.03] hover:bg-white/[0.08] text-white/90 text-xs sm:text-sm font-medium transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2 truncate">
+                        <LayoutGrid className="w-4 h-4 text-[#D8C284] shrink-0" />
+                        <span className="truncate">
+                          {selectedRacquet
+                            ? `Hall of Racquets · ${selectedRacquet.name}`
+                            : 'Explore Hall of Racquets'}
+                        </span>
+                      </span>
+                      <ArrowRight className="w-3.5 h-3.5 text-white/55 shrink-0" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
