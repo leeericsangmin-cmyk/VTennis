@@ -576,10 +576,11 @@ export function RacquetHallView({
           <button
             type="button"
             onClick={onOpenHallOfChampions}
+            aria-label="Open Hall of Champions"
             className="min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-md text-white/85 hover:text-white hover:bg-white/10 text-xs font-medium transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
-            <Compass className="w-3.5 h-3.5 text-[#D8C284]" />
-            <span className="hidden md:inline">Champions</span>
+            <Compass className="w-3.5 h-3.5 text-[#D8C284] shrink-0" />
+            <span>Champions</span>
           </button>
 
           <button
