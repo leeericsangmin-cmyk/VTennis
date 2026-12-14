@@ -12,11 +12,28 @@ import type {
 import { COURT, COURT_LEVEL_CAMERA, createProjector } from './projection';
 import { resolveShotDirectionGeometry } from './engine';
 import { COURT_SURFACE_PRESETS, resolveCourtPalette } from '../data/courtSurfaces';
+import {
+  ANIME_INK,
+  ANIME_INK_FAINT,
+  drawAnimeHand,
+  drawAnimeHead,
+  drawAnimeJointDetail,
+  drawAnimeLimb,
+  drawAnimeShoe,
+  drawAnimeSock,
+  drawAnimeTorsoDetails,
+  getAnimeInkWidth,
+  type AnimeExpression,
+  type AnimeHairStyle,
+} from './animeCharacterArt';
 
 interface PlayerKitPalette {
   skin: string;
   skinShadow: string;
   hair: string;
+  hairStyle?: AnimeHairStyle;
+  eyeColor?: string;
+  bandanaTails?: boolean;
   jersey: string;
   jerseyShadow: string;
   jerseyTrim: string;
@@ -41,9 +58,12 @@ export interface InteractiveCourtZone {
 }
 
 const NEAR_PLAYER_KIT: PlayerKitPalette = {
-  skin: '#D9A782',
-  skinShadow: '#B88460',
-  hair: '#1E2321',
+  skin: '#DFB08C',
+  skinShadow: '#BA8763',
+  hair: '#1A2120',
+  hairStyle: 'spiky',
+  eyeColor: '#1E6248',
+  bandanaTails: true,
   jersey: '#F4F7F4',
   jerseyShadow: '#CFD9D2',
   jerseyTrim: '#1F5C44',
@@ -58,9 +78,11 @@ const NEAR_PLAYER_KIT: PlayerKitPalette = {
 
 const OPPONENT_KITS: Record<string, PlayerKitPalette> = {
   vance: {
-    skin: '#D6A37E',
-    skinShadow: '#B27E5B',
+    skin: '#DAA884',
+    skinShadow: '#B4805C',
     hair: '#221E1C',
+    hairStyle: 'swept',
+    eyeColor: '#2A5A8C',
     jersey: '#1E3A5F',
     jerseyShadow: '#132742',
     jerseyTrim: '#DCF218',
@@ -73,9 +95,11 @@ const OPPONENT_KITS: Record<string, PlayerKitPalette> = {
     racketAccent: '#DCF218',
   },
   sato: {
-    skin: '#DFB48E',
-    skinShadow: '#BC8E6A',
-    hair: '#17191B',
+    skin: '#E4BA95',
+    skinShadow: '#BE916C',
+    hair: '#17191E',
+    hairStyle: 'spiky',
+    eyeColor: '#9E2A32',
     jersey: '#9B292E',
     jerseyShadow: '#731C20',
     jerseyTrim: '#F5F7F5',
@@ -89,9 +113,11 @@ const OPPONENT_KITS: Record<string, PlayerKitPalette> = {
     racketAccent: '#E05257',
   },
   kovac: {
-    skin: '#E2B796',
-    skinShadow: '#BF9170',
-    hair: '#6E5338',
+    skin: '#E6BC9B',
+    skinShadow: '#C29371',
+    hair: '#6B4F35',
+    hairStyle: 'swept',
+    eyeColor: '#2B6AA3',
     jersey: '#235A9C',
     jerseyShadow: '#173E6E',
     jerseyTrim: '#E6F0FA',
@@ -104,9 +130,12 @@ const OPPONENT_KITS: Record<string, PlayerKitPalette> = {
     racketAccent: '#6EB5FF',
   },
   silva: {
-    skin: '#C48B62',
+    skin: '#C89067',
     skinShadow: '#9F6A44',
     hair: '#1B1715',
+    hairStyle: 'long',
+    eyeColor: '#7C4124',
+    bandanaTails: true,
     jersey: '#B94B26',
     jerseyShadow: '#8D3619',
     jerseyTrim: '#F4DFC8',
@@ -119,9 +148,12 @@ const OPPONENT_KITS: Record<string, PlayerKitPalette> = {
     racketAccent: '#F07D4A',
   },
   brooks: {
-    skin: '#8D5B3E',
-    skinShadow: '#6B422A',
+    skin: '#946143',
+    skinShadow: '#6E432B',
     hair: '#161414',
+    hairStyle: 'undercut',
+    eyeColor: '#9B7628',
+    bandanaTails: true,
     jersey: '#1E2523',
     jerseyShadow: '#121715',
     jerseyTrim: '#E2BD62',
@@ -785,67 +817,21 @@ function drawAthleticShoe(
   isBackFoot: boolean,
   tiltRad = 0
 ) {
-  const shoeW = h * 0.102;
-  const shoeH = h * 0.044;
-  const dir = facingDir >= 0 ? 1 : -1;
-
   ctx.save();
   ctx.translate(footX, footY);
   if (Math.abs(tiltRad) > 0.01) {
     ctx.rotate(tiltRad);
   }
-
-  // Main upper body
-  ctx.beginPath();
-  ctx.ellipse(dir * shoeW * 0.14, -shoeH * 0.48, shoeW * 0.56, shoeH * 0.56, 0, 0, Math.PI * 2);
-  ctx.fillStyle = isBackFoot ? kit.shortsShadow : kit.shoe;
-  ctx.fill();
-
-  // Structured heel counter stabilizer cup
-  ctx.beginPath();
-  ctx.ellipse(-dir * shoeW * 0.24, -shoeH * 0.48, shoeW * 0.22, shoeH * 0.44, 0, 0, Math.PI * 2);
-  ctx.fillStyle = kit.shoeAccent;
-  ctx.fill();
-
-  // Reinforced toe-drag cap (hard-court durability pad)
-  ctx.beginPath();
-  ctx.ellipse(dir * shoeW * 0.44, -shoeH * 0.4, shoeW * 0.18, shoeH * 0.34, 0, 0, Math.PI * 2);
-  ctx.fillStyle = isBackFoot ? 'rgba(18, 26, 23, 0.55)' : 'rgba(22, 32, 28, 0.22)';
-  ctx.fill();
-
-  // Lace-box detail stripes when close up
-  if (h > 55) {
-    ctx.strokeStyle = isBackFoot ? 'rgba(240, 245, 242, 0.35)' : 'rgba(18, 28, 24, 0.35)';
-    ctx.lineWidth = Math.max(0.75, h * 0.005);
-    for (let i = 0; i < 3; i++) {
-      const lx = dir * shoeW * (0.04 + i * 0.1);
-      ctx.beginPath();
-      ctx.moveTo(lx, -shoeH * 0.78);
-      ctx.lineTo(lx + dir * shoeW * 0.04, -shoeH * 0.54);
-      ctx.stroke();
-    }
-  }
-
-  // Cushioned midsole + herringbone rubber outsole strip
-  fillRoundedRect(
+  drawAnimeShoe(
     ctx,
-    -shoeW * 0.45,
-    -shoeH * 0.24,
-    shoeW * 0.98,
-    shoeH * 0.24,
-    shoeH * 0.1,
-    isBackFoot ? 'rgba(218, 226, 222, 0.72)' : '#F8FAF8'
+    0,
+    -h * 0.016,
+    h,
+    facingDir,
+    isBackFoot ? kit.shortsShadow : kit.shoe,
+    kit.shoeAccent,
+    getAnimeInkWidth(h, 0.9)
   );
-  fillRoundedRect(
-    ctx,
-    -shoeW * 0.45,
-    -shoeH * 0.06,
-    shoeW * 0.98,
-    shoeH * 0.1,
-    shoeH * 0.04,
-    '#141D1A'
-  );
-
   ctx.restore();
 }
 
@@ -1355,6 +1341,8 @@ function drawAthletePlayer(
   [rightKneeX, rightKneeY] = clampJoint(rightHipX, hipY + h * 0.02, rightKneeX, rightKneeY, h * 0.255);
   [rightFootX, rightFootY] = clampJoint(rightKneeX, rightKneeY, rightFootX, rightFootY, h * 0.255);
 
+  const animeInk = getAnimeInkWidth(h, 0.95);
+
   const drawLeg = (
     hx: number,
     kx: number,
@@ -1365,36 +1353,51 @@ function drawAthletePlayer(
     footDir: number,
     shoeTilt: number
   ) => {
-    const skinTone = isShaded ? kit.skinShadow : kit.skin;
-    drawTaperedLimb(ctx, hx, hipY + h * 0.02, kx, ky, h * 0.055, h * 0.038, skinTone);
-    const sockTopX = kx + (fx - kx) * 0.68;
-    const sockTopY = ky + (fy - ky) * 0.68;
-    drawTaperedLimb(ctx, kx, ky, sockTopX, sockTopY, h * 0.037, h * 0.025, skinTone);
-    // Pro athletic crew sock + twin ribbed sport cuff stripe
-    drawTaperedLimb(
+    const skinBase = isShaded ? kit.skinShadow : kit.skin;
+    const skinDeepShadow = isShaded ? 'rgba(22, 14, 10, 0.26)' : kit.skinShadow;
+    const bulgeSide: 1 | -1 = footDir >= 0 ? 1 : -1;
+
+    // Sculpted anime quadriceps & thigh musculature
+    drawAnimeLimb(ctx, hx, hipY + h * 0.02, kx, ky, h * 0.056, h * 0.039, {
+      baseColor: skinBase,
+      shadowColor: skinDeepShadow,
+      inkWidth: animeInk,
+      muscleProfile: 'thigh',
+      bulgeSide,
+      shadowSide: 1,
+      muscleLines: h > 52,
+    });
+
+    // Subtle patella / kneecap contour
+    drawAnimeJointDetail(ctx, kx, ky, h * 0.038, kit.skinShadow, animeInk, bulgeSide);
+
+    // Sculpted gastrocnemius calf tapering cleanly to ankle
+    const sockTopX = kx + (fx - kx) * 0.66;
+    const sockTopY = ky + (fy - ky) * 0.66;
+    drawAnimeLimb(ctx, kx, ky, sockTopX, sockTopY, h * 0.038, h * 0.025, {
+      baseColor: skinBase,
+      shadowColor: skinDeepShadow,
+      inkWidth: animeInk,
+      muscleProfile: 'calf',
+      bulgeSide,
+      shadowSide: 1,
+      muscleLines: h > 52,
+    });
+
+    // Ribbed athletic crew sock with twin sporty stripes
+    drawAnimeSock(
       ctx,
       sockTopX,
       sockTopY,
       fx,
       fy - h * 0.015,
-      h * 0.026,
-      h * 0.022,
-      isShaded ? '#D4DCD7' : '#F4F7F5'
+      h * 0.0265,
+      h * 0.0225,
+      isShaded ? '#D6DFDA' : '#F6F9F7',
+      isShaded ? kit.shortsShadow : kit.jerseyTrim,
+      animeInk
     );
-    if (h > 52) {
-      const bandX = sockTopX + (fx - sockTopX) * 0.22;
-      const bandY = sockTopY + (fy - sockTopY) * 0.22;
-      drawTaperedLimb(
-        ctx,
-        sockTopX,
-        sockTopY,
-        bandX,
-        bandY,
-        h * 0.0265,
-        h * 0.0255,
-        isShaded ? kit.shortsShadow : kit.jerseyTrim
-      );
-    }
+
     drawAthleticShoe(ctx, fx, fy, h, footDir, kit, isShaded, shoeTilt);
   };
 
@@ -1407,36 +1410,42 @@ function drawAthletePlayer(
     drawLeg(leftHipX, leftKneeX, leftKneeY, leftFootX, leftFootY, false, footDirFallback || -1, leftShoeTilt);
   }
 
-  // 3. Tailored Pro Athletic Shorts (contoured shading, side piping, hem crease, waistband trim)
+  // 3. Tailored Sports-Anime Athletic Shorts (cel-shaded contour, fabric folds, side piping & crisp ink)
   const shortsTopW = h * 0.118;
-  const shortsHemY = hipY + h * 0.098;
-  const shortsLeftOuter = leftKneeX * 0.42 + leftHipX * 0.58 - h * 0.054;
-  const shortsRightOuter = rightKneeX * 0.42 + rightHipX * 0.58 + h * 0.054;
-  ctx.beginPath();
-  ctx.moveTo(baseX - shortsTopW + torsoShiftX * 0.42, waistY + h * 0.015);
-  ctx.lineTo(baseX + shortsTopW + torsoShiftX * 0.42, waistY + h * 0.015);
-  ctx.lineTo(shortsRightOuter, shortsHemY);
-  ctx.lineTo(baseX + h * 0.012 + torsoShiftX * 0.32, shortsHemY - h * 0.025);
-  ctx.lineTo(baseX - h * 0.012 + torsoShiftX * 0.32, shortsHemY - h * 0.025);
-  ctx.lineTo(shortsLeftOuter, shortsHemY);
-  ctx.closePath();
+  const shortsHemY = hipY + h * 0.102;
+  const shortsLeftOuter = leftKneeX * 0.42 + leftHipX * 0.58 - h * 0.056;
+  const shortsRightOuter = rightKneeX * 0.42 + rightHipX * 0.58 + h * 0.056;
+
+  const traceShorts = () => {
+    ctx.beginPath();
+    ctx.moveTo(baseX - shortsTopW + torsoShiftX * 0.42, waistY + h * 0.014);
+    ctx.lineTo(baseX + shortsTopW + torsoShiftX * 0.42, waistY + h * 0.014);
+    ctx.quadraticCurveTo(shortsRightOuter + h * 0.012, hipY + h * 0.04, shortsRightOuter, shortsHemY);
+    ctx.lineTo(baseX + h * 0.014 + torsoShiftX * 0.32, shortsHemY - h * 0.026);
+    ctx.lineTo(baseX - h * 0.014 + torsoShiftX * 0.32, shortsHemY - h * 0.026);
+    ctx.lineTo(shortsLeftOuter, shortsHemY);
+    ctx.quadraticCurveTo(shortsLeftOuter - h * 0.012, hipY + h * 0.04, baseX - shortsTopW + torsoShiftX * 0.42, waistY + h * 0.014);
+    ctx.closePath();
+  };
+
+  traceShorts();
   ctx.fillStyle = kit.shorts;
   ctx.fill();
 
-  // Contoured shadow fold on right leg of shorts
+  // Contoured cel-shadow plane on right leg of shorts
   ctx.beginPath();
-  ctx.moveTo(baseX + torsoShiftX * 0.42, waistY + h * 0.015);
-  ctx.lineTo(baseX + shortsTopW + torsoShiftX * 0.42, waistY + h * 0.015);
-  ctx.lineTo(shortsRightOuter, shortsHemY);
-  ctx.lineTo(baseX + h * 0.012 + torsoShiftX * 0.32, shortsHemY - h * 0.025);
+  ctx.moveTo(baseX + torsoShiftX * 0.42, waistY + h * 0.014);
+  ctx.lineTo(baseX + shortsTopW + torsoShiftX * 0.42, waistY + h * 0.014);
+  ctx.quadraticCurveTo(shortsRightOuter + h * 0.012, hipY + h * 0.04, shortsRightOuter, shortsHemY);
+  ctx.lineTo(baseX + h * 0.014 + torsoShiftX * 0.32, shortsHemY - h * 0.026);
   ctx.closePath();
   ctx.fillStyle = kit.shortsShadow;
   ctx.fill();
 
-  // Athletic side-seam piping accent along outer shorts edges
+  // Athletic side-seam piping accent & dynamic anime shorts creases
   if (h > 44) {
     ctx.strokeStyle = kit.jerseyTrim;
-    ctx.lineWidth = Math.max(1.0, h * 0.011);
+    ctx.lineWidth = Math.max(1.1, h * 0.012);
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(baseX - shortsTopW + torsoShiftX * 0.42 + h * 0.008, waistY + h * 0.028);
@@ -1445,23 +1454,30 @@ function drawAthletePlayer(
     ctx.lineTo(shortsRightOuter - h * 0.008, shortsHemY - h * 0.008);
     ctx.stroke();
 
-    // Crisp hem stitching line
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-    ctx.lineWidth = Math.max(0.75, h * 0.006);
+    // Dynamic V-creases radiating from crotch seam
+    ctx.strokeStyle = ANIME_INK_FAINT;
+    ctx.lineWidth = Math.max(0.7, animeInk * 0.72);
     ctx.beginPath();
-    ctx.moveTo(shortsLeftOuter + h * 0.004, shortsHemY - h * 0.007);
-    ctx.lineTo(baseX - h * 0.014 + torsoShiftX * 0.32, shortsHemY - h * 0.028);
-    ctx.moveTo(baseX + h * 0.014 + torsoShiftX * 0.32, shortsHemY - h * 0.028);
-    ctx.lineTo(shortsRightOuter - h * 0.004, shortsHemY - h * 0.007);
+    ctx.moveTo(baseX + torsoShiftX * 0.34, shortsHemY - h * 0.028);
+    ctx.lineTo(shortsLeftOuter + h * 0.04, hipY + h * 0.025);
+    ctx.moveTo(baseX + torsoShiftX * 0.34, shortsHemY - h * 0.028);
+    ctx.lineTo(shortsRightOuter - h * 0.04, hipY + h * 0.025);
     ctx.stroke();
   }
+
+  // Crisp anime ink outline around shorts
+  traceShorts();
+  ctx.strokeStyle = ANIME_INK;
+  ctx.lineWidth = animeInk;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
 
   // Elastic waistband contrast trim
   ctx.beginPath();
   ctx.moveTo(baseX - shortsTopW + torsoShiftX * 0.44, waistY + h * 0.015);
   ctx.lineTo(baseX + shortsTopW + torsoShiftX * 0.44, waistY + h * 0.015);
   ctx.strokeStyle = kit.jerseyTrim;
-  ctx.lineWidth = Math.max(1.3, h * 0.014);
+  ctx.lineWidth = Math.max(1.4, h * 0.015);
   ctx.stroke();
 
   // Shoulder anchor points (subtle shoulder tilt during Trophy Position — back shoulder drops lower!)
@@ -1686,278 +1702,276 @@ function drawAthletePlayer(
   [offElbowX, offElbowY] = clampJoint(offShoulderX, offShoulderY + h * 0.02, offElbowX, offElbowY, h * 0.155);
   [offHandX, offHandY] = clampJoint(offElbowX, offElbowY, offHandX, offHandY, h * 0.145);
 
-  drawTaperedLimb(ctx, offShoulderX, shoulderY + h * 0.02, offElbowX, offElbowY, h * 0.034, h * 0.028, kit.skinShadow);
-  drawTaperedLimb(ctx, offElbowX, offElbowY, offHandX, offHandY, h * 0.027, h * 0.021, kit.skinShadow);
-  // Off-hand sweat wristband
-  if (h > 48) {
-    const offWristX = offElbowX + (offHandX - offElbowX) * 0.78;
-    const offWristY = offElbowY + (offHandY - offElbowY) * 0.78;
-    drawTaperedLimb(ctx, offWristX, offWristY, offHandX, offHandY, h * 0.023, h * 0.022, kit.headband ?? kit.jerseyTrim);
+  // Sculpted anime off-arm (deltoid/bicep + brachioradialis forearm + wristband + articulated hand)
+  drawAnimeLimb(ctx, offShoulderX, offShoulderY + h * 0.02, offElbowX, offElbowY, h * 0.036, h * 0.029, {
+    baseColor: kit.skin,
+    shadowColor: kit.skinShadow,
+    inkWidth: animeInk,
+    muscleProfile: 'upperArm',
+    bulgeSide: offSign >= 0 ? 1 : -1,
+    shadowSide: 1,
+    muscleLines: h > 56,
+  });
+  drawAnimeLimb(ctx, offElbowX, offElbowY, offHandX, offHandY, h * 0.028, h * 0.021, {
+    baseColor: kit.skin,
+    shadowColor: kit.skinShadow,
+    inkWidth: animeInk,
+    muscleProfile: 'forearm',
+    bulgeSide: offSign >= 0 ? 1 : -1,
+    shadowSide: 1,
+    muscleLines: h > 56,
+  });
+  if (h > 46) {
+    const offWristX = offElbowX + (offHandX - offElbowX) * 0.76;
+    const offWristY = offElbowY + (offHandY - offElbowY) * 0.76;
+    drawAnimeLimb(ctx, offWristX, offWristY, offHandX, offHandY, h * 0.024, h * 0.023, {
+      baseColor: kit.headband ?? kit.jerseyTrim,
+      shadowColor: 'rgba(14, 22, 20, 0.24)',
+      inkWidth: animeInk * 0.85,
+      muscleProfile: 'plain',
+    });
   }
+  const offHandAngle = Math.atan2(offHandY - offElbowY, offHandX - offElbowX);
+  drawAnimeHand(
+    ctx,
+    offHandX,
+    offHandY,
+    offHandAngle,
+    h * 0.03,
+    kit.skin,
+    kit.skinShadow,
+    animeInk,
+    isBackhandSwing ? 'grip' : 'open',
+    offSign >= 0 ? 1 : -1
+  );
 
-  // 5. Detailed Pro Tennis Jersey / Polo Torso (yoke seams, chest emblem, mesh side stripes, sleeve cuffs, collar)
+  // 5. Detailed Sports-Anime Pro Tennis Jersey / Polo Torso (athletic V-taper, cel shading, folds, collar & ink)
   const torsoTopLeft = leftShoulderX;
   const torsoTopRight = rightShoulderX;
   const torsoBotLeft = baseX - h * 0.11 + torsoShiftX * 0.45;
   const torsoBotRight = baseX + h * 0.11 + torsoShiftX * 0.45;
+  const chestMidLeftX = torsoTopLeft * 0.52 + torsoBotLeft * 0.48 - h * 0.008;
+  const chestMidRightX = torsoTopRight * 0.52 + torsoBotRight * 0.48 + h * 0.008;
+  const chestMidY = (shoulderY + waistY) * 0.5;
 
-  ctx.beginPath();
-  ctx.moveTo(torsoBotLeft, waistY + h * 0.022);
-  ctx.lineTo(torsoBotRight, waistY + h * 0.022);
-  ctx.lineTo(torsoTopRight, shoulderY + h * 0.01);
-  ctx.quadraticCurveTo(baseX + torsoShiftX, shoulderY - h * 0.022, torsoTopLeft, shoulderY + h * 0.01);
-  ctx.closePath();
+  const traceTorso = () => {
+    ctx.beginPath();
+    ctx.moveTo(torsoBotLeft, waistY + h * 0.022);
+    ctx.quadraticCurveTo(baseX + torsoShiftX * 0.45, waistY + h * 0.034, torsoBotRight, waistY + h * 0.022);
+    ctx.quadraticCurveTo(chestMidRightX, chestMidY, torsoTopRight, shoulderY + h * 0.01);
+    ctx.quadraticCurveTo(baseX + torsoShiftX, shoulderY - h * 0.024, torsoTopLeft, shoulderY + h * 0.01);
+    ctx.quadraticCurveTo(chestMidLeftX, chestMidY, torsoBotLeft, waistY + h * 0.022);
+    ctx.closePath();
+  };
+
+  traceTorso();
   ctx.fillStyle = kit.jersey;
   ctx.fill();
 
-  // Contoured torso shadow plane
+  ctx.save();
+  traceTorso();
+  ctx.clip();
+
+  // Contoured cel-shadow plane along right athletic flank
   ctx.beginPath();
-  ctx.moveTo(baseX + h * 0.015 + torsoShiftX * 0.5, waistY + h * 0.022);
-  ctx.lineTo(torsoBotRight, waistY + h * 0.022);
-  ctx.lineTo(torsoTopRight, shoulderY + h * 0.01);
-  ctx.lineTo(baseX + h * 0.02 + torsoShiftX * 0.92, shoulderY - h * 0.008);
+  ctx.moveTo(baseX + h * 0.018 + torsoShiftX * 0.5, waistY + h * 0.035);
+  ctx.lineTo(torsoBotRight + h * 0.04, waistY + h * 0.035);
+  ctx.lineTo(torsoTopRight + h * 0.04, shoulderY - h * 0.01);
+  ctx.lineTo(baseX + h * 0.028 + torsoShiftX * 0.92, shoulderY - h * 0.02);
   ctx.closePath();
   ctx.fillStyle = kit.jerseyShadow;
   ctx.fill();
 
-  // Stadium floodlight shoulder/chest rim highlight
+  // Floodlight shoulder & upper-chest rim highlight
   ctx.beginPath();
-  ctx.moveTo(torsoTopLeft + h * 0.014, shoulderY + h * 0.014);
-  ctx.quadraticCurveTo(baseX + torsoShiftX, shoulderY - h * 0.012, torsoTopRight - h * 0.018, shoulderY + h * 0.016);
+  ctx.moveTo(torsoTopLeft + h * 0.012, shoulderY + h * 0.012);
+  ctx.quadraticCurveTo(baseX + torsoShiftX, shoulderY - h * 0.012, torsoTopRight - h * 0.016, shoulderY + h * 0.016);
   ctx.lineTo(torsoTopRight - h * 0.04, shoulderY + h * 0.068);
   ctx.quadraticCurveTo(baseX + torsoShiftX, shoulderY + h * 0.048, torsoTopLeft + h * 0.036, shoulderY + h * 0.068);
   ctx.closePath();
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.13)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
   ctx.fill();
 
-  // Pro athletic side-panel trim stripes (left & right flank)
+  // Dynamic sports-anime side athletic racing stripes
   ctx.beginPath();
-  ctx.moveTo(torsoTopLeft + h * 0.01, shoulderY + h * 0.014);
-  ctx.lineTo(torsoTopLeft + h * 0.036, shoulderY + h * 0.008);
-  ctx.lineTo(torsoBotLeft + h * 0.026, waistY + h * 0.018);
-  ctx.lineTo(torsoBotLeft, waistY + h * 0.018);
+  ctx.moveTo(torsoTopLeft + h * 0.008, shoulderY + h * 0.012);
+  ctx.lineTo(torsoTopLeft + h * 0.038, shoulderY + h * 0.008);
+  ctx.lineTo(torsoBotLeft + h * 0.026, waistY + h * 0.024);
+  ctx.lineTo(torsoBotLeft - h * 0.004, waistY + h * 0.024);
   ctx.closePath();
   ctx.fillStyle = kit.jerseyTrim;
   ctx.fill();
 
   if (h > 46) {
     ctx.beginPath();
-    ctx.moveTo(torsoTopRight - h * 0.01, shoulderY + h * 0.014);
-    ctx.lineTo(torsoTopRight - h * 0.032, shoulderY + h * 0.008);
-    ctx.lineTo(torsoBotRight - h * 0.022, waistY + h * 0.018);
-    ctx.lineTo(torsoBotRight, waistY + h * 0.018);
+    ctx.moveTo(torsoTopRight - h * 0.008, shoulderY + h * 0.012);
+    ctx.lineTo(torsoTopRight - h * 0.034, shoulderY + h * 0.008);
+    ctx.lineTo(torsoBotRight - h * 0.022, waistY + h * 0.024);
+    ctx.lineTo(torsoBotRight + h * 0.004, waistY + h * 0.024);
     ctx.closePath();
     ctx.fillStyle = kit.jerseyTrim;
-    ctx.globalAlpha *= 0.72;
+    ctx.globalAlpha *= 0.78;
     ctx.fill();
-    ctx.globalAlpha = isNearPlayer ? 0.93 : 0.99;
+    ctx.globalAlpha = isNearPlayer ? 0.94 : 0.99;
 
-    // Tailored upper chest/back horizontal yoke piping seam
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
-    ctx.lineWidth = Math.max(0.8, h * 0.006);
-    ctx.beginPath();
-    ctx.moveTo(torsoTopLeft + h * 0.028, shoulderY + h * 0.072);
-    ctx.quadraticCurveTo(baseX + torsoShiftX * 0.85, shoulderY + h * 0.088, torsoTopRight - h * 0.028, shoulderY + h * 0.072);
-    ctx.stroke();
-
-    // Subtle athletic hem band at waist
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.16)';
-    ctx.lineWidth = Math.max(0.9, h * 0.007);
-    ctx.beginPath();
-    ctx.moveTo(torsoBotLeft + h * 0.006, waistY + h * 0.015);
-    ctx.lineTo(torsoBotRight - h * 0.006, waistY + h * 0.015);
-    ctx.stroke();
-
-    // Crisp polo placket & chest crest on opponent (facing camera) / athletic back spine vent on near player
+    // Woven athletic chest crest (front) or spine ventilation stripe (back)
     if (!isNearPlayer) {
-      ctx.strokeStyle = kit.jerseyTrim;
-      ctx.lineWidth = Math.max(1.0, h * 0.009);
       ctx.beginPath();
-      ctx.moveTo(baseX + torsoShiftX, shoulderY + h * 0.042);
-      ctx.lineTo(baseX + torsoShiftX * 0.88, shoulderY + h * 0.095);
-      ctx.stroke();
-
-      // Small subtle woven athletic chest crest
-      ctx.beginPath();
-      ctx.arc(baseX - h * 0.056 + torsoShiftX * 0.9, shoulderY + h * 0.068, Math.max(1.2, h * 0.011), 0, Math.PI * 2);
+      ctx.arc(baseX - h * 0.056 + torsoShiftX * 0.9, shoulderY + h * 0.072, Math.max(1.4, h * 0.012), 0, Math.PI * 2);
       ctx.fillStyle = kit.jerseyTrim;
       ctx.fill();
+      ctx.strokeStyle = ANIME_INK;
+      ctx.lineWidth = Math.max(0.55, animeInk * 0.6);
+      ctx.stroke();
     } else {
-      // Back-of-jersey athletic performance stripe & ventilation panel
       ctx.strokeStyle = kit.jerseyTrim;
-      ctx.globalAlpha = 0.55;
-      ctx.lineWidth = Math.max(1.1, h * 0.01);
+      ctx.globalAlpha = 0.6;
+      ctx.lineWidth = Math.max(1.2, h * 0.011);
       ctx.beginPath();
       ctx.moveTo(baseX + torsoShiftX * 0.94, shoulderY + h * 0.024);
-      ctx.lineTo(baseX + torsoShiftX * 0.62, waistY - h * 0.02);
+      ctx.lineTo(baseX + torsoShiftX * 0.62, waistY - h * 0.015);
       ctx.stroke();
-      ctx.globalAlpha = 0.93;
+      ctx.globalAlpha = 0.94;
     }
   }
+  ctx.restore();
 
-  // Off-arm tailored short sleeve + contrast cuff band
-  const offSleeveEndX = offShoulderX + (offElbowX - offShoulderX) * 0.44;
-  const offSleeveEndY = shoulderY + h * 0.015 + (offElbowY - shoulderY) * 0.44;
-  drawTaperedLimb(ctx, offShoulderX, shoulderY + h * 0.015, offSleeveEndX, offSleeveEndY, h * 0.046, h * 0.039, kit.jerseyShadow);
-  if (h > 46) {
-    const cuffStartX = offShoulderX + (offSleeveEndX - offShoulderX) * 0.82;
-    const cuffStartY = shoulderY + h * 0.015 + (offSleeveEndY - (shoulderY + h * 0.015)) * 0.82;
-    drawTaperedLimb(ctx, cuffStartX, cuffStartY, offSleeveEndX, offSleeveEndY, h * 0.04, h * 0.039, kit.jerseyTrim);
-  }
-
-  // Sculpted athletic collar trim
-  ctx.beginPath();
-  ctx.moveTo(baseX - h * 0.05 + torsoShiftX, shoulderY - h * 0.005);
-  ctx.lineTo(baseX + torsoShiftX, shoulderY + h * (isNearPlayer ? 0.018 : 0.046));
-  ctx.lineTo(baseX + h * 0.05 + torsoShiftX, shoulderY - h * 0.005);
-  ctx.strokeStyle = kit.jerseyTrim;
-  ctx.lineWidth = Math.max(1.4, h * 0.016);
+  // Crisp anime ink outline around jersey
+  traceTorso();
+  ctx.strokeStyle = ANIME_INK;
+  ctx.lineWidth = animeInk;
   ctx.lineJoin = 'round';
   ctx.stroke();
 
-  // 6. Neck, Sculpted Head, Hair, Headband / Visor Cap with Gaze Tracking
+  // Collarbone V-neck, polo collar trim & athletic anime cloth tension folds
+  drawAnimeTorsoDetails(ctx, {
+    neckX: baseX + torsoShiftX,
+    neckY: shoulderY - h * 0.008,
+    shLX: torsoTopLeft,
+    shLY: shoulderY + h * 0.01,
+    shRX: torsoTopRight,
+    shRY: shoulderY + h * 0.01,
+    hipLX: torsoBotLeft,
+    hipLY: waistY + h * 0.022,
+    hipRX: torsoBotRight,
+    hipRY: waistY + h * 0.022,
+    scaleH: h,
+    trimColor: kit.jerseyTrim,
+    shadowColor: kit.jerseyShadow,
+    skinColor: kit.skin,
+    facing: isNearPlayer ? 'back' : 'front',
+    vNeck: true,
+  });
+
+  // Off-arm tailored short sleeve with crisp anime cuff & fold
+  const offSleeveEndX = offShoulderX + (offElbowX - offShoulderX) * 0.45;
+  const offSleeveEndY = offShoulderY + h * 0.015 + (offElbowY - offShoulderY) * 0.45;
+  drawAnimeLimb(ctx, offShoulderX, offShoulderY + h * 0.015, offSleeveEndX, offSleeveEndY, h * 0.048, h * 0.041, {
+    baseColor: kit.jersey,
+    shadowColor: kit.jerseyShadow,
+    inkWidth: animeInk,
+    muscleProfile: 'sleeve',
+    shadowSide: 1,
+    hemStripeColor: h > 44 ? kit.jerseyTrim : undefined,
+  });
+
+  // 6. High-Detail Sports-Anime Head, Neck Tendons, Expressive Face, Layered Hair & Headwear
   const headCenterX = baseX + torsoShiftX * 1.04;
-  drawTaperedLimb(ctx, headCenterX, neckY + h * 0.025, headCenterX, headY + h * 0.04, h * 0.036, h * 0.032, kit.skinShadow);
+  const animeExpression: AnimeExpression =
+    isGreeting || isHugging
+      ? 'smile'
+      : isSwinging || tossActive || serveJumpProgress > 0.05 || scrambleEase > 0.35
+        ? 'intense'
+        : moveBlend > 0.15
+          ? 'focused'
+          : 'calm';
 
-  const headRx = h * 0.068;
-  const headRy = h * 0.082;
+  const gazeTurn = Math.max(-0.85, Math.min(0.85, gazeOffset / Math.max(1, h * 0.045)));
+  drawAnimeHead(ctx, {
+    x: headCenterX,
+    y: headY,
+    headR: h * 0.078,
+    scaleH: h,
+    skin: kit.skin,
+    skinShadow: kit.skinShadow,
+    hair: kit.hair,
+    eyeColor: kit.eyeColor ?? '#1F3A52',
+    facing: isNearPlayer ? 'back' : 'front',
+    turn: gazeTurn,
+    gazeY: tossActive ? -0.55 : isHugging ? 0.15 : 0.05,
+    tilt: Math.max(-0.22, Math.min(0.22, (torsoShiftX / Math.max(1, h)) * 0.85)),
+    expression: animeExpression,
+    hairStyle: kit.hairStyle ?? 'spiky',
+    headband: kit.headband,
+    bandanaTails: kit.bandanaTails ?? false,
+    hasCap: kit.hasCap ?? false,
+    capColor: '#F5F7F5',
+    capAccent: kit.jersey,
+    drawNeck: true,
+    neckTargetX: baseX + torsoShiftX,
+    neckTargetY: shoulderY + h * 0.015,
+    windPhase: stridePhase * 0.65 + (moveBlend + slideEase) * 2.2,
+  });
 
-  ctx.fillStyle = kit.skinShadow;
-  ctx.beginPath();
-  ctx.ellipse(headCenterX - headRx * 0.96, headY + headRy * 0.08, headRx * 0.16, headRy * 0.24, 0, 0, Math.PI * 2);
-  ctx.ellipse(headCenterX + headRx * 0.96, headY + headRy * 0.08, headRx * 0.16, headRy * 0.24, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.beginPath();
-  ctx.ellipse(headCenterX, headY, headRx, headRy, 0, 0, Math.PI * 2);
-  ctx.fillStyle = kit.skin;
-  ctx.fill();
-
-  ctx.beginPath();
-  ctx.ellipse(headCenterX + headRx * 0.18, headY + headRy * 0.08, headRx * 0.72, headRy * 0.84, 0, -Math.PI * 0.4, Math.PI * 0.55);
-  ctx.fillStyle = kit.skinShadow;
-  ctx.globalAlpha *= 0.42;
-  ctx.fill();
-  ctx.globalAlpha = isNearPlayer ? 0.93 : 0.99;
-
-  if (isNearPlayer) {
-    ctx.beginPath();
-    ctx.ellipse(headCenterX, headY - headRy * 0.12, headRx * 1.04, headRy * 0.88, 0, Math.PI * 0.95, Math.PI * 2.05);
-    ctx.lineTo(headCenterX + headRx * 0.85, headY + headRy * 0.34);
-    ctx.quadraticCurveTo(headCenterX, headY + headRy * 0.55, headCenterX - headRx * 0.85, headY + headRy * 0.34);
-    ctx.closePath();
-    ctx.fillStyle = kit.hair;
-    ctx.fill();
-
-    // Subtle stadium hair highlight sheen
-    if (h > 55) {
-      ctx.beginPath();
-      ctx.ellipse(headCenterX - headRx * 0.15, headY - headRy * 0.58, headRx * 0.52, headRy * 0.16, -0.15, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
-      ctx.fill();
-    }
-
-    if (kit.headband) {
-      fillRoundedRect(
-        ctx,
-        headCenterX - headRx * 1.02,
-        headY - headRy * 0.42,
-        headRx * 2.04,
-        headRy * 0.25,
-        headRy * 0.1,
-        kit.headband
-      );
-      // Subtle headband back-knot fold
-      if (h > 52) {
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
-        ctx.fillRect(headCenterX - headRx * 0.14, headY - headRy * 0.42, headRx * 0.28, headRy * 0.25);
-      }
-    }
-  } else {
-    ctx.beginPath();
-    ctx.ellipse(headCenterX, headY - headRy * 0.26, headRx * 1.05, headRy * 0.74, 0, Math.PI * 0.98, Math.PI * 2.02);
-    ctx.quadraticCurveTo(headCenterX + headRx * 0.25, headY - headRy * 0.42, headCenterX - headRx * 1.04, headY - headRy * 0.22);
-    ctx.closePath();
-    ctx.fillStyle = kit.hair;
-    ctx.fill();
-
-    if (kit.hasCap) {
-      ctx.beginPath();
-      ctx.ellipse(headCenterX, headY - headRy * 0.34, headRx * 1.06, headRy * 0.65, 0, Math.PI, Math.PI * 2);
-      ctx.fillStyle = '#F5F7F5';
-      ctx.fill();
-      ctx.beginPath();
-      ctx.ellipse(headCenterX + gazeOffset * 0.7, headY - headRy * 0.3, headRx * 1.15, headRy * 0.2, 0, 0, Math.PI);
-      ctx.fillStyle = '#D8E0DA';
-      ctx.fill();
-      // Cap front seam accent
-      ctx.strokeStyle = kit.jersey;
-      ctx.lineWidth = Math.max(0.8, h * 0.007);
-      ctx.beginPath();
-      ctx.moveTo(headCenterX, headY - headRy * 0.94);
-      ctx.lineTo(headCenterX + gazeOffset * 0.4, headY - headRy * 0.34);
-      ctx.stroke();
-    } else if (kit.headband) {
-      fillRoundedRect(
-        ctx,
-        headCenterX - headRx * 1.02,
-        headY - headRy * 0.46,
-        headRx * 2.04,
-        headRy * 0.23,
-        headRy * 0.1,
-        kit.headband
-      );
-    }
-
-    if (h > 42) {
-      ctx.strokeStyle = 'rgba(22, 18, 16, 0.56)';
-      ctx.lineWidth = Math.max(1, h * 0.011);
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(headCenterX + gazeOffset - headRx * 0.46, headY - headRy * 0.06);
-      ctx.lineTo(headCenterX + gazeOffset - headRx * 0.14, headY - headRy * 0.04);
-      ctx.moveTo(headCenterX + gazeOffset + headRx * 0.14, headY - headRy * 0.04);
-      ctx.lineTo(headCenterX + gazeOffset + headRx * 0.46, headY - headRy * 0.06);
-      ctx.stroke();
-
-      // Warm friendly smile during pre-match greeting & post-match congratulatory hug
-      if (isGreeting || isHugging) {
-        ctx.strokeStyle = 'rgba(28, 18, 16, 0.72)';
-        ctx.lineWidth = Math.max(1.2, h * 0.013);
-        ctx.beginPath();
-        ctx.arc(
-          headCenterX + gazeOffset,
-          headY + headRy * 0.24,
-          headRx * (isHugging ? 0.36 : 0.3),
-          0.14 * Math.PI,
-          0.86 * Math.PI
-        );
-        ctx.stroke();
-      }
-    }
-  }
-
-  // 7. Racket Arm, Tailored Sleeve + Cuff, Wristband & Pro Racket
+  // 7. Dominant Racquet Arm (anatomical deltoid-bicep-forearm, tailored sleeve, wristband, gripping anime hand & Pro Racket)
   const domSleeveEndX = racketShoulderX + (elbowX - racketShoulderX) * 0.46;
   const domSleeveEndY = racketShoulderY + h * 0.015 + (elbowY - racketShoulderY) * 0.46;
-  drawTaperedLimb(ctx, racketShoulderX, racketShoulderY + h * 0.015, domSleeveEndX, domSleeveEndY, h * 0.046, h * 0.04, kit.jersey);
-  if (h > 46) {
-    const domCuffX = racketShoulderX + (domSleeveEndX - racketShoulderX) * 0.82;
-    const domCuffY = racketShoulderY + h * 0.015 + (domSleeveEndY - (racketShoulderY + h * 0.015)) * 0.82;
-    drawTaperedLimb(ctx, domCuffX, domCuffY, domSleeveEndX, domSleeveEndY, h * 0.041, h * 0.04, kit.jerseyTrim);
-  }
-  drawTaperedLimb(ctx, racketShoulderX, racketShoulderY + h * 0.022, elbowX, elbowY, h * 0.035, h * 0.029, kit.skin);
-  drawTaperedLimb(ctx, elbowX, elbowY, handX, handY, h * 0.028, h * 0.022, kit.skin);
+  drawAnimeLimb(ctx, racketShoulderX, racketShoulderY + h * 0.022, elbowX, elbowY, h * 0.037, h * 0.03, {
+    baseColor: kit.skin,
+    shadowColor: kit.skinShadow,
+    inkWidth: animeInk,
+    muscleProfile: 'upperArm',
+    bulgeSide: domHandScreenSign >= 0 ? 1 : -1,
+    shadowSide: 1,
+    muscleLines: h > 54,
+  });
+  drawAnimeLimb(ctx, racketShoulderX, racketShoulderY + h * 0.015, domSleeveEndX, domSleeveEndY, h * 0.049, h * 0.042, {
+    baseColor: kit.jersey,
+    shadowColor: kit.jerseyShadow,
+    inkWidth: animeInk,
+    muscleProfile: 'sleeve',
+    shadowSide: 1,
+    hemStripeColor: h > 44 ? kit.jerseyTrim : undefined,
+  });
+  drawAnimeLimb(ctx, elbowX, elbowY, handX, handY, h * 0.03, h * 0.022, {
+    baseColor: kit.skin,
+    shadowColor: kit.skinShadow,
+    inkWidth: animeInk,
+    muscleProfile: 'forearm',
+    bulgeSide: domHandScreenSign >= 0 ? 1 : -1,
+    shadowSide: 1,
+    muscleLines: h > 54,
+  });
 
-  const wristX = elbowX + (handX - elbowX) * 0.78;
-  const wristY = elbowY + (handY - elbowY) * 0.78;
-  drawTaperedLimb(ctx, wristX, wristY, handX, handY, h * 0.025, h * 0.024, kit.headband ?? kit.jerseyTrim);
+  const wristX = elbowX + (handX - elbowX) * 0.76;
+  const wristY = elbowY + (handY - elbowY) * 0.76;
+  drawAnimeLimb(ctx, wristX, wristY, handX, handY, h * 0.026, h * 0.025, {
+    baseColor: kit.headband ?? kit.jerseyTrim,
+    shadowColor: 'rgba(14, 22, 20, 0.24)',
+    inkWidth: animeInk * 0.85,
+    muscleProfile: 'plain',
+  });
 
   // During the post-match hug, hide the opponent's racquet cleanly so both hands embrace warmly
   if (!isHugging || hugProgress < 0.22) {
     const swooshStrength = isSwinging ? Math.max(0, (swingProgress - 0.3) / 0.7) : 0;
     drawProRacket(ctx, handX, handY, racketAngle, h, kit, swooshStrength, activeSwingSide);
   }
+
+  // Crisp gripping anime hand wrapping over the racquet handle (or open hand during hug)
+  const domHandAngle = Math.atan2(handY - elbowY, handX - elbowX);
+  drawAnimeHand(
+    ctx,
+    handX,
+    handY,
+    domHandAngle,
+    h * 0.032,
+    kit.skin,
+    kit.skinShadow,
+    animeInk,
+    isHugging && hugProgress >= 0.22 ? 'open' : 'grip',
+    domHandScreenSign >= 0 ? 1 : -1
+  );
 
   ctx.restore();
 }
@@ -2012,49 +2026,70 @@ function drawFirstPersonProRacket(
     const embrace = sm(0.28, 0.58, sportProg) * (1 - sm(0.88, 1.0, sportProg));
     if (embrace > 0.02) {
       const pat = Math.sin(sportProg * Math.PI * 6.5) * embrace * height * 0.012;
+      const fpInk = Math.max(1.8, scaleBase * 0.0045);
       ctx.save();
-      ctx.globalAlpha = embrace * 0.88;
-      // Left embracing sleeve + warm forearm wrapping smoothly inward toward opponent
-      drawTaperedLimb(
+      ctx.globalAlpha = embrace * 0.92;
+      // Left embracing anime sleeve, sculpted forearm, wristband & open hand
+      const lElbX = width * (0.14 + embrace * 0.16);
+      const lElbY = height * (0.8 - embrace * 0.18) + pat;
+      const lHandX = width * (0.22 + embrace * 0.2);
+      const lHandY = height * (0.72 - embrace * 0.2) + pat;
+      drawAnimeLimb(ctx, -width * 0.04, height * 1.04, lElbX, lElbY, scaleBase * 0.095, scaleBase * 0.072, {
+        baseColor: NEAR_PLAYER_KIT.jersey,
+        shadowColor: NEAR_PLAYER_KIT.jerseyShadow,
+        inkWidth: fpInk,
+        muscleProfile: 'sleeve',
+        hemStripeColor: NEAR_PLAYER_KIT.jerseyTrim,
+      });
+      drawAnimeLimb(ctx, lElbX, lElbY, lHandX, lHandY, scaleBase * 0.068, scaleBase * 0.052, {
+        baseColor: NEAR_PLAYER_KIT.skin,
+        shadowColor: NEAR_PLAYER_KIT.skinShadow,
+        inkWidth: fpInk,
+        muscleProfile: 'forearm',
+        muscleLines: true,
+      });
+      drawAnimeHand(
         ctx,
-        -width * 0.04,
-        height * 1.04,
-        width * (0.14 + embrace * 0.16),
-        height * (0.8 - embrace * 0.18) + pat,
-        scaleBase * 0.095,
-        scaleBase * 0.072,
-        NEAR_PLAYER_KIT.jersey
+        lHandX,
+        lHandY,
+        Math.atan2(lHandY - lElbY, lHandX - lElbX),
+        scaleBase * 0.058,
+        NEAR_PLAYER_KIT.skin,
+        NEAR_PLAYER_KIT.skinShadow,
+        fpInk,
+        'open',
+        1
       );
-      drawTaperedLimb(
+      // Right embracing anime sleeve, sculpted forearm, wristband & open hand
+      const rElbX = width * (0.86 - embrace * 0.16);
+      const rElbY = height * (0.8 - embrace * 0.18) - pat;
+      const rHandX = width * (0.78 - embrace * 0.2);
+      const rHandY = height * (0.72 - embrace * 0.2) - pat;
+      drawAnimeLimb(ctx, width * 1.04, height * 1.04, rElbX, rElbY, scaleBase * 0.095, scaleBase * 0.072, {
+        baseColor: NEAR_PLAYER_KIT.jersey,
+        shadowColor: NEAR_PLAYER_KIT.jerseyShadow,
+        inkWidth: fpInk,
+        muscleProfile: 'sleeve',
+        hemStripeColor: NEAR_PLAYER_KIT.jerseyTrim,
+      });
+      drawAnimeLimb(ctx, rElbX, rElbY, rHandX, rHandY, scaleBase * 0.068, scaleBase * 0.052, {
+        baseColor: NEAR_PLAYER_KIT.skin,
+        shadowColor: NEAR_PLAYER_KIT.skinShadow,
+        inkWidth: fpInk,
+        muscleProfile: 'forearm',
+        muscleLines: true,
+      });
+      drawAnimeHand(
         ctx,
-        width * (0.14 + embrace * 0.16),
-        height * (0.8 - embrace * 0.18) + pat,
-        width * (0.22 + embrace * 0.2),
-        height * (0.72 - embrace * 0.2) + pat,
-        scaleBase * 0.068,
-        scaleBase * 0.052,
-        NEAR_PLAYER_KIT.skin
-      );
-      // Right embracing sleeve + warm forearm wrapping smoothly inward toward opponent
-      drawTaperedLimb(
-        ctx,
-        width * 1.04,
-        height * 1.04,
-        width * (0.86 - embrace * 0.16),
-        height * (0.8 - embrace * 0.18) - pat,
-        scaleBase * 0.095,
-        scaleBase * 0.072,
-        NEAR_PLAYER_KIT.jersey
-      );
-      drawTaperedLimb(
-        ctx,
-        width * (0.86 - embrace * 0.16),
-        height * (0.8 - embrace * 0.18) - pat,
-        width * (0.78 - embrace * 0.2),
-        height * (0.72 - embrace * 0.2) - pat,
-        scaleBase * 0.068,
-        scaleBase * 0.052,
-        NEAR_PLAYER_KIT.skin
+        rHandX,
+        rHandY,
+        Math.atan2(rHandY - rElbY, rHandX - rElbX),
+        scaleBase * 0.058,
+        NEAR_PLAYER_KIT.skin,
+        NEAR_PLAYER_KIT.skinShadow,
+        fpInk,
+        'open',
+        -1
       );
       ctx.restore();
     }
@@ -2422,6 +2457,56 @@ function drawFirstPersonProRacket(
   ctx.lineWidth = Math.max(1.4, racketScale * 0.018);
   ctx.stroke();
 
+  // First-person sports-anime gripping hand & athletic wristband anchored cleanly on the lower handle
+  const fpHandInk = Math.max(1.3, racketScale * 0.013);
+  drawAnimeLimb(
+    ctx,
+    gripW * 1.55,
+    racketScale * 0.28,
+    gripW * 0.56,
+    -handleLen * 0.26,
+    gripW * 0.88,
+    gripW * 0.66,
+    {
+      baseColor: NEAR_PLAYER_KIT.skin,
+      shadowColor: NEAR_PLAYER_KIT.skinShadow,
+      inkWidth: fpHandInk,
+      muscleProfile: 'forearm',
+      muscleLines: true,
+    }
+  );
+  // Crisp athletic sweat wristband
+  drawAnimeLimb(
+    ctx,
+    gripW * 1.15,
+    racketScale * 0.04,
+    gripW * 0.68,
+    -handleLen * 0.16,
+    gripW * 0.78,
+    gripW * 0.72,
+    {
+      baseColor: '#F4F7F4',
+      shadowColor: '#CFD9D2',
+      inkWidth: fpHandInk,
+      muscleProfile: 'plain',
+      hemStripeColor: NEAR_PLAYER_KIT.headband ?? '#DCF218',
+      hemStripeRatio: 0.52,
+    }
+  );
+  // Curled anime gripping fingers wrapping around the overgrip
+  drawAnimeHand(
+    ctx,
+    gripW * 0.12,
+    -handleLen * 0.34,
+    -Math.PI * 0.92,
+    gripW * 1.12,
+    NEAR_PLAYER_KIT.skin,
+    NEAR_PLAYER_KIT.skinShadow,
+    fpHandInk,
+    'grip',
+    1
+  );
+
   ctx.restore();
 }
 
@@ -2493,30 +2578,37 @@ function drawCourtsideFurniture(
     railColor,
     1.1
   );
-  // Static Seated Chair Umpire inside the elevated tournament chair (facing the court)
+  // Static Seated Chair Umpire inside the elevated tournament chair (sports-anime styled)
   {
     const seatPt = project({ x: ux + 0.04, y: 1.88, z: 0 });
     const headTopPt = project({ x: ux + 0.04, y: 2.74, z: 0 });
     if (seatPt.visible && headTopPt.visible) {
       const uh = Math.max(12, seatPt.y - headTopPt.y);
+      const uInk = getAnimeInkWidth(uh * 1.35, 0.85);
       const sx = seatPt.x;
       const sy = seatPt.y;
       const footPt = project({ x: ux + 0.34, y: 1.4, z: 0 });
       const kneePt = project({ x: ux + 0.36, y: 1.86, z: 0 });
 
       ctx.save();
-      // Seated trousers (thighs & calves resting calmly toward footrest)
+      // Seated tailored trousers & crisp anime shoes on footrest
       if (kneePt.visible && footPt.visible) {
-        drawTaperedLimb(ctx, sx - uh * 0.04, sy - uh * 0.02, kneePt.x, kneePt.y, uh * 0.095, uh * 0.08, '#C8BC9D');
-        drawTaperedLimb(ctx, kneePt.x, kneePt.y, footPt.x, footPt.y, uh * 0.075, uh * 0.058, '#B6A888');
-        // Shoes on footrest
-        ctx.beginPath();
-        ctx.ellipse(footPt.x + uh * 0.04, footPt.y + uh * 0.02, uh * 0.075, uh * 0.036, 0, 0, Math.PI * 2);
-        ctx.fillStyle = '#1E2528';
-        ctx.fill();
+        drawAnimeLimb(ctx, sx - uh * 0.04, sy - uh * 0.02, kneePt.x, kneePt.y, uh * 0.095, uh * 0.08, {
+          baseColor: '#C8BC9D',
+          shadowColor: '#A99C7C',
+          inkWidth: uInk,
+          muscleProfile: 'thigh',
+        });
+        drawAnimeLimb(ctx, kneePt.x, kneePt.y, footPt.x, footPt.y, uh * 0.075, uh * 0.058, {
+          baseColor: '#BEB08F',
+          shadowColor: '#9E9070',
+          inkWidth: uInk,
+          muscleProfile: 'calf',
+        });
+        drawAnimeShoe(ctx, footPt.x + uh * 0.03, footPt.y + uh * 0.01, uh * 1.4, 1, '#1E2528', '#E2BD62', uInk);
       }
 
-      // Tailored tournament navy umpire blazer / polo torso
+      // Tailored tournament navy umpire blazer / polo torso with crisp anime ink
       const shoulderY = sy - uh * 0.62;
       ctx.beginPath();
       ctx.moveTo(sx - uh * 0.16, sy);
@@ -2537,7 +2629,17 @@ function drawCourtsideFurniture(
       ctx.fillStyle = '#142538';
       ctx.fill();
 
-      // Crisp white collar V & subtle tournament crest
+      ctx.beginPath();
+      ctx.moveTo(sx - uh * 0.16, sy);
+      ctx.lineTo(sx + uh * 0.14, sy);
+      ctx.lineTo(sx + uh * 0.15, shoulderY);
+      ctx.lineTo(sx - uh * 0.17, shoulderY);
+      ctx.closePath();
+      ctx.strokeStyle = ANIME_INK;
+      ctx.lineWidth = uInk;
+      ctx.stroke();
+
+      // Crisp white collar V & lapel detail
       ctx.beginPath();
       ctx.moveTo(sx - uh * 0.02, shoulderY);
       ctx.lineTo(sx + uh * 0.08, shoulderY + uh * 0.12);
@@ -2545,37 +2647,63 @@ function drawCourtsideFurniture(
       ctx.closePath();
       ctx.fillStyle = '#F2F5F3';
       ctx.fill();
+      ctx.strokeStyle = ANIME_INK;
+      ctx.lineWidth = uInk * 0.8;
+      ctx.stroke();
 
-      // Static arm resting near the scoring tablet
+      // Sculpted anime arm resting near scoring tablet + hand
       const elbowX = sx + uh * 0.06;
       const elbowY = shoulderY + uh * 0.28;
       const handX = sx + uh * 0.26;
       const handY = shoulderY + uh * 0.25;
-      drawTaperedLimb(ctx, sx + uh * 0.03, shoulderY + uh * 0.05, elbowX, elbowY, uh * 0.072, uh * 0.06, '#1C324A');
-      drawTaperedLimb(ctx, elbowX, elbowY, handX, handY, uh * 0.056, uh * 0.044, '#DFB392');
+      drawAnimeLimb(ctx, sx + uh * 0.03, shoulderY + uh * 0.05, elbowX, elbowY, uh * 0.072, uh * 0.06, {
+        baseColor: '#1C324A',
+        shadowColor: '#122234',
+        inkWidth: uInk,
+        muscleProfile: 'sleeve',
+      });
+      drawAnimeLimb(ctx, elbowX, elbowY, handX, handY, uh * 0.056, uh * 0.044, {
+        baseColor: '#DFB392',
+        shadowColor: '#BE916E',
+        inkWidth: uInk,
+        muscleProfile: 'forearm',
+      });
+      drawAnimeHand(
+        ctx,
+        handX,
+        handY,
+        Math.atan2(handY - elbowY, handX - elbowX),
+        uh * 0.055,
+        '#DFB392',
+        '#BE916E',
+        uInk,
+        'open',
+        1
+      );
 
-      // Neck, sculpted head (side-3/4 profile facing court), hair & official sun cap
+      // Detailed anime umpire head (3/4 profile facing court) with official tournament sun cap
       const headX = sx + uh * 0.03;
       const headY = sy - uh * 0.8;
-      drawTaperedLimb(ctx, sx + uh * 0.01, shoulderY, headX, headY + uh * 0.08, uh * 0.06, uh * 0.055, '#CFA07E');
-      ctx.beginPath();
-      ctx.ellipse(headX, headY, uh * 0.115, uh * 0.135, 0, 0, Math.PI * 2);
-      ctx.fillStyle = '#DFB392';
-      ctx.fill();
-
-      // Official navy umpire cap with brim facing court (+x)
-      ctx.beginPath();
-      ctx.ellipse(headX - uh * 0.01, headY - uh * 0.05, uh * 0.125, uh * 0.095, 0, Math.PI, Math.PI * 2);
-      ctx.fillStyle = '#182C42';
-      ctx.fill();
-      ctx.beginPath();
-      ctx.moveTo(headX + uh * 0.04, headY - uh * 0.055);
-      ctx.lineTo(headX + uh * 0.2, headY - uh * 0.045);
-      ctx.lineTo(headX + uh * 0.14, headY - uh * 0.015);
-      ctx.lineTo(headX + uh * 0.02, headY - uh * 0.03);
-      ctx.closePath();
-      ctx.fillStyle = '#E8EEEA';
-      ctx.fill();
+      drawAnimeHead(ctx, {
+        x: headX,
+        y: headY,
+        headR: uh * 0.125,
+        scaleH: uh * 1.4,
+        skin: '#DFB392',
+        skinShadow: '#BE916E',
+        hair: '#2E2A28',
+        eyeColor: '#25394A',
+        facing: 'front',
+        turn: 0.72,
+        expression: 'calm',
+        hairStyle: 'slick',
+        hasCap: true,
+        capColor: '#182C42',
+        capAccent: '#E8EEEA',
+        drawNeck: true,
+        neckTargetX: sx + uh * 0.01,
+        neckTargetY: shoulderY + uh * 0.02,
+      });
       ctx.restore();
     }
   }
@@ -2701,11 +2829,12 @@ function drawStaticBackCourtStaff(
     const top = project({ x, y: 1.66, z });
     if (!ground.visible || !top.visible) return;
     const h = Math.max(14, ground.y - top.y);
+    const jInk = getAnimeInkWidth(h, 0.85);
     const bx = ground.x;
     const by = ground.y;
 
     ctx.save();
-    ctx.globalAlpha = 0.94;
+    ctx.globalAlpha = 0.95;
 
     // Grounded contact shadow
     ctx.beginPath();
@@ -2718,25 +2847,41 @@ function drawStaticBackCourtStaff(
     const shoulderY = by - h * 0.72;
     const headY = by - h * 0.86;
 
-    // Legs in tailored navy official trousers + dark shoes
     const lxFoot = bx - h * 0.115;
     const rxFoot = bx + h * 0.115;
     const lxKnee = bx - h * 0.125;
     const rxKnee = bx + h * 0.125;
     const kneeY = by - h * 0.23;
 
-    drawTaperedLimb(ctx, bx - h * 0.068, hipY, lxKnee, kneeY, h * 0.052, h * 0.044, '#1B2A3D');
-    drawTaperedLimb(ctx, lxKnee, kneeY, lxFoot, by - h * 0.02, h * 0.042, h * 0.034, '#162333');
-    drawTaperedLimb(ctx, bx + h * 0.068, hipY, rxKnee, kneeY, h * 0.052, h * 0.044, '#21334A');
-    drawTaperedLimb(ctx, rxKnee, kneeY, rxFoot, by - h * 0.02, h * 0.042, h * 0.034, '#1B2A3D');
+    // Sculpted anime navy trousers & court shoes
+    drawAnimeLimb(ctx, bx - h * 0.068, hipY, lxKnee, kneeY, h * 0.052, h * 0.044, {
+      baseColor: '#1E2F45',
+      shadowColor: '#142030',
+      inkWidth: jInk,
+      muscleProfile: 'thigh',
+    });
+    drawAnimeLimb(ctx, lxKnee, kneeY, lxFoot, by - h * 0.02, h * 0.042, h * 0.034, {
+      baseColor: '#1B2A3D',
+      shadowColor: '#111B28',
+      inkWidth: jInk,
+      muscleProfile: 'calf',
+    });
+    drawAnimeLimb(ctx, bx + h * 0.068, hipY, rxKnee, kneeY, h * 0.052, h * 0.044, {
+      baseColor: '#21334A',
+      shadowColor: '#162333',
+      inkWidth: jInk,
+      muscleProfile: 'thigh',
+    });
+    drawAnimeLimb(ctx, rxKnee, kneeY, rxFoot, by - h * 0.02, h * 0.042, h * 0.034, {
+      baseColor: '#1E2F45',
+      shadowColor: '#142030',
+      inkWidth: jInk,
+      muscleProfile: 'calf',
+    });
+    drawAnimeShoe(ctx, lxFoot, by - h * 0.01, h * 0.9, -1, '#1A2226', '#E6ECE8', jInk);
+    drawAnimeShoe(ctx, rxFoot, by - h * 0.01, h * 0.9, 1, '#1A2226', '#E6ECE8', jInk);
 
-    ctx.fillStyle = '#181E22';
-    ctx.beginPath();
-    ctx.ellipse(lxFoot, by, h * 0.052, h * 0.022, 0, 0, Math.PI * 2);
-    ctx.ellipse(rxFoot, by, h * 0.052, h * 0.022, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Official navy Grand Slam line-judge polo / jacket with crisp white trim
+    // Official navy Grand Slam line-judge polo / jacket with crisp anime ink & collar
     ctx.beginPath();
     ctx.moveTo(bx - h * 0.12, hipY + h * 0.02);
     ctx.lineTo(bx + h * 0.12, hipY + h * 0.02);
@@ -2745,42 +2890,75 @@ function drawStaticBackCourtStaff(
     ctx.closePath();
     ctx.fillStyle = '#1E3652';
     ctx.fill();
-
-    // Crisp white collar & gold tournament crest
-    ctx.beginPath();
-    ctx.moveTo(bx - h * 0.05, shoulderY);
-    ctx.lineTo(bx, shoulderY + h * 0.06);
-    ctx.lineTo(bx + h * 0.05, shoulderY);
-    ctx.strokeStyle = '#F2F5F3';
-    ctx.lineWidth = Math.max(1, h * 0.018);
+    ctx.strokeStyle = ANIME_INK;
+    ctx.lineWidth = jInk;
     ctx.stroke();
 
-    // Arms poised statically down to knees (classic line-judge watching pose)
-    drawTaperedLimb(ctx, bx - h * 0.14, shoulderY + h * 0.02, bx - h * 0.165, hipY - h * 0.04, h * 0.036, h * 0.03, '#1A3048');
-    drawTaperedLimb(ctx, bx - h * 0.165, hipY - h * 0.04, lxKnee, kneeY - h * 0.02, h * 0.028, h * 0.022, skinShadow);
-    drawTaperedLimb(ctx, bx + h * 0.14, shoulderY + h * 0.02, bx + h * 0.165, hipY - h * 0.04, h * 0.036, h * 0.03, '#1E3652');
-    drawTaperedLimb(ctx, bx + h * 0.165, hipY - h * 0.04, rxKnee, kneeY - h * 0.02, h * 0.028, h * 0.022, skin);
+    drawAnimeTorsoDetails(ctx, {
+      neckX: bx,
+      neckY: shoulderY,
+      shLX: bx - h * 0.15,
+      shLY: shoulderY,
+      shRX: bx + h * 0.15,
+      shRY: shoulderY,
+      hipLX: bx - h * 0.12,
+      hipLY: hipY + h * 0.02,
+      hipRX: bx + h * 0.12,
+      hipRY: hipY + h * 0.02,
+      scaleH: h,
+      trimColor: '#F2F5F3',
+      shadowColor: '#132438',
+      skinColor: skin,
+      facing: 'front',
+    });
 
-    // Head, hair & official tournament cap
-    ctx.beginPath();
-    ctx.ellipse(bx, headY, h * 0.072, h * 0.086, 0, 0, Math.PI * 2);
-    ctx.fillStyle = skin;
-    ctx.fill();
+    // Arms poised statically down to knees with sculpted anime forearms & hands
+    drawAnimeLimb(ctx, bx - h * 0.14, shoulderY + h * 0.02, bx - h * 0.165, hipY - h * 0.04, h * 0.038, h * 0.032, {
+      baseColor: '#1E3652',
+      shadowColor: '#142438',
+      inkWidth: jInk,
+      muscleProfile: 'sleeve',
+    });
+    drawAnimeLimb(ctx, bx - h * 0.165, hipY - h * 0.04, lxKnee, kneeY - h * 0.02, h * 0.028, h * 0.022, {
+      baseColor: skin,
+      shadowColor: skinShadow,
+      inkWidth: jInk,
+      muscleProfile: 'forearm',
+    });
+    drawAnimeLimb(ctx, bx + h * 0.14, shoulderY + h * 0.02, bx + h * 0.165, hipY - h * 0.04, h * 0.038, h * 0.032, {
+      baseColor: '#1E3652',
+      shadowColor: '#142438',
+      inkWidth: jInk,
+      muscleProfile: 'sleeve',
+    });
+    drawAnimeLimb(ctx, bx + h * 0.165, hipY - h * 0.04, rxKnee, kneeY - h * 0.02, h * 0.028, h * 0.022, {
+      baseColor: skin,
+      shadowColor: skinShadow,
+      inkWidth: jInk,
+      muscleProfile: 'forearm',
+    });
 
-    ctx.beginPath();
-    ctx.ellipse(bx, headY - h * 0.03, h * 0.078, h * 0.06, 0, Math.PI, Math.PI * 2);
-    ctx.fillStyle = hair;
-    ctx.fill();
-
-    // Official cap
-    ctx.beginPath();
-    ctx.ellipse(bx, headY - h * 0.035, h * 0.082, h * 0.058, 0, Math.PI, Math.PI * 2);
-    ctx.fillStyle = '#192E47';
-    ctx.fill();
-    ctx.beginPath();
-    ctx.ellipse(bx, headY - h * 0.032, h * 0.095, h * 0.02, 0, 0, Math.PI);
-    ctx.fillStyle = '#E6ECE8';
-    ctx.fill();
+    // Detailed sports-anime line judge head with official tournament cap
+    drawAnimeHead(ctx, {
+      x: bx,
+      y: headY,
+      headR: h * 0.076,
+      scaleH: h,
+      skin,
+      skinShadow,
+      hair,
+      eyeColor: '#1F3042',
+      facing: 'front',
+      turn: 0,
+      expression: 'focused',
+      hairStyle: 'slick',
+      hasCap: true,
+      capColor: '#192E47',
+      capAccent: '#E6ECE8',
+      drawNeck: true,
+      neckTargetX: bx,
+      neckTargetY: shoulderY + h * 0.015,
+    });
 
     ctx.restore();
   };

@@ -1,5 +1,16 @@
 import { HALLWAY_CHAMPIONS } from '../data/champions';
 import { HALL_RACQUETS } from '../data/racquets';
+import {
+  ANIME_INK,
+  drawAnimeHand,
+  drawAnimeHead,
+  drawAnimeJointDetail,
+  drawAnimeLimb,
+  drawAnimeShoe,
+  drawAnimeSock,
+  drawAnimeTorsoDetails,
+  getAnimeInkWidth,
+} from './animeCharacterArt';
 
 export type HallIntroTheme = 'champions' | 'racquets';
 
@@ -319,17 +330,19 @@ function drawIntroPlayerCharacter(
   ctx.fillStyle = 'rgba(4, 8, 7, 0.48)';
   ctx.fill();
 
-  const skin = '#D9A784';
-  const skinShadow = '#BD8B69';
-  const jersey = '#F2F4EF';
-  const jerseyShadow = '#D6DDD4';
-  const jerseyAccent = '#1E4D3B';
+  const skin = '#DFB08C';
+  const skinShadow = '#BA8763';
+  const jersey = '#F4F7F4';
+  const jerseyShadow = '#CFD9D2';
+  const jerseyAccent = '#1F5C44';
   const shorts = '#16241F';
-  const hair = '#201B18';
+  const shortsShadow = '#0E1714';
+  const hair = '#1A2120';
   const shoe = '#F5F7F4';
   const shoeAccent = '#DCF218';
+  const animeInk = getAnimeInkWidth(h, 0.92);
 
-  // --- 1. Depth-sorted Legs (true 3D hip -> knee -> ankle -> shoe) ---
+  // --- 1. Depth-sorted Legs (true 3D hip -> knee -> ankle -> shoe, sports-anime sculpted musculature) ---
   const buildLeg = (side: -1 | 1, phaseVal: number) => {
     const liftM = Math.max(0, phaseVal) * 0.055;
     const footZ = phaseVal * 0.30;
@@ -354,14 +367,44 @@ function drawIntroPlayerCharacter(
     if (!hipP || !kneeP || !ankleP || !toeP) continue;
 
     const legSkin = shaded ? skinShadow : skin;
-    drawTaperedLimb(ctx, hipP.x, hipP.y, kneeP.x, kneeP.y, h * 0.046, h * 0.033, legSkin);
-    const sockX = lerp(kneeP.x, ankleP.x, 0.68);
-    const sockY = lerp(kneeP.y, ankleP.y, 0.68);
-    drawTaperedLimb(ctx, kneeP.x, kneeP.y, sockX, sockY, h * 0.032, h * 0.022, legSkin);
-    drawTaperedLimb(ctx, sockX, sockY, ankleP.x, ankleP.y, h * 0.023, h * 0.020, '#F3F6F3');
-    // Court shoe oriented naturally from heel/ankle toward toe
-    drawTaperedLimb(ctx, ankleP.x, ankleP.y + h * 0.004, toeP.x, toeP.y + h * 0.004, h * 0.022, h * 0.017, shoe);
-    drawTaperedLimb(ctx, ankleP.x, ankleP.y + h * 0.014, toeP.x, toeP.y + h * 0.014, h * 0.009, h * 0.007, shoeAccent);
+    const legDeepShadow = shaded ? 'rgba(22, 14, 10, 0.24)' : skinShadow;
+    const toeDir: 1 | -1 = toeP.x >= ankleP.x ? 1 : -1;
+
+    drawAnimeLimb(ctx, hipP.x, hipP.y, kneeP.x, kneeP.y, h * 0.048, h * 0.035, {
+      baseColor: legSkin,
+      shadowColor: legDeepShadow,
+      inkWidth: animeInk,
+      muscleProfile: 'thigh',
+      bulgeSide: toeDir,
+      shadowSide: 1,
+      muscleLines: h > 70,
+    });
+    drawAnimeJointDetail(ctx, kneeP.x, kneeP.y, h * 0.034, skinShadow, animeInk, toeDir);
+
+    const sockX = lerp(kneeP.x, ankleP.x, 0.66);
+    const sockY = lerp(kneeP.y, ankleP.y, 0.66);
+    drawAnimeLimb(ctx, kneeP.x, kneeP.y, sockX, sockY, h * 0.033, h * 0.023, {
+      baseColor: legSkin,
+      shadowColor: legDeepShadow,
+      inkWidth: animeInk,
+      muscleProfile: 'calf',
+      bulgeSide: toeDir,
+      shadowSide: 1,
+      muscleLines: h > 70,
+    });
+    drawAnimeSock(
+      ctx,
+      sockX,
+      sockY,
+      ankleP.x,
+      ankleP.y,
+      h * 0.024,
+      h * 0.021,
+      shaded ? '#DCE4DF' : '#F4F7F5',
+      jerseyAccent,
+      animeInk
+    );
+    drawAnimeShoe(ctx, (ankleP.x + toeP.x) * 0.5, ankleP.y + h * 0.004, h * 0.92, toeDir, shoe, shoeAccent, animeInk);
   }
 
   // --- 2. Build Left & Right Arms in True 3D (hanging naturally beside hips, swinging along Z) ---
@@ -413,34 +456,64 @@ function drawIntroPlayerCharacter(
     if (!shP || !elbP || !hndP) return;
 
     const armSkin = isBehindTorso ? skinShadow : skin;
-    const sleeveColor = isBehindTorso ? jerseyShadow : jersey;
+    const armDeepShadow = isBehindTorso ? 'rgba(22, 14, 10, 0.24)' : skinShadow;
+    const sleeveBase = isBehindTorso ? jerseyShadow : jersey;
+    const sleeveShade = isBehindTorso ? '#B5C2B8' : jerseyShadow;
 
-    // Upper arm + athletic polo short sleeve
-    drawTaperedLimb(ctx, shP.x, shP.y, elbP.x, elbP.y, h * 0.031, h * 0.024, armSkin);
-    drawTaperedLimb(
+    // Sculpted anime upper arm + tailored athletic short sleeve + forearm
+    drawAnimeLimb(ctx, shP.x, shP.y, elbP.x, elbP.y, h * 0.033, h * 0.026, {
+      baseColor: armSkin,
+      shadowColor: armDeepShadow,
+      inkWidth: animeInk,
+      muscleProfile: 'upperArm',
+      bulgeSide: arm.side,
+      shadowSide: 1,
+      muscleLines: h > 70,
+    });
+    drawAnimeLimb(
       ctx,
       shP.x,
       shP.y,
       lerp(shP.x, elbP.x, 0.52),
       lerp(shP.y, elbP.y, 0.52),
-      h * 0.037,
-      h * 0.032,
-      sleeveColor
+      h * 0.04,
+      h * 0.034,
+      {
+        baseColor: sleeveBase,
+        shadowColor: sleeveShade,
+        inkWidth: animeInk,
+        muscleProfile: 'sleeve',
+        hemStripeColor: jerseyAccent,
+      }
     );
-    // Forearm + hand
-    drawTaperedLimb(ctx, elbP.x, elbP.y, hndP.x, hndP.y, h * 0.023, h * 0.017, armSkin);
+    drawAnimeLimb(ctx, elbP.x, elbP.y, hndP.x, hndP.y, h * 0.025, h * 0.018, {
+      baseColor: armSkin,
+      shadowColor: armDeepShadow,
+      inkWidth: animeInk,
+      muscleProfile: 'forearm',
+      bulgeSide: arm.side,
+      shadowSide: 1,
+      muscleLines: h > 70,
+    });
 
-    // Subtle white wristband on racquet hand
+    // Crisp athletic wristband on racquet hand
     if (arm.hasRacquet) {
-      drawTaperedLimb(
+      drawAnimeLimb(
         ctx,
         lerp(elbP.x, hndP.x, 0.72),
         lerp(elbP.y, hndP.y, 0.72),
         lerp(elbP.x, hndP.x, 0.90),
         lerp(elbP.y, hndP.y, 0.90),
+        h * 0.023,
         h * 0.022,
-        h * 0.021,
-        '#F5F7F4'
+        {
+          baseColor: '#F5F7F4',
+          shadowColor: '#CFD9D2',
+          inkWidth: animeInk * 0.85,
+          muscleProfile: 'plain',
+          hemStripeColor: shoeAccent,
+          hemStripeRatio: 0.52,
+        }
       );
 
       // 3D-projected tennis racquet carried relaxed at the player's side
@@ -459,7 +532,6 @@ function drawIntroPlayerCharacter(
         ctx.lineTo(throatP.x, throatP.y);
         ctx.stroke();
 
-        // Compute projected hoop orientation and radii cleanly from 3D vectors
         const axisX = hoopFwd.x - hoopC.x;
         const axisY = hoopFwd.y - hoopC.y;
         const majorR = Math.max(h * 0.055, Math.hypot(axisX, axisY));
@@ -470,7 +542,7 @@ function drawIntroPlayerCharacter(
         ctx.rotate(hoopAngle);
         ctx.beginPath();
         ctx.ellipse(0, 0, majorR, minorR, 0, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(240, 248, 244, 0.13)';
+        ctx.fillStyle = 'rgba(240, 248, 244, 0.15)';
         ctx.fill();
         ctx.strokeStyle = '#1E4D3B';
         ctx.lineWidth = Math.max(2, h * 0.016);
@@ -484,6 +556,20 @@ function drawIntroPlayerCharacter(
         ctx.restore();
       }
     }
+
+    // Articulated sports-anime hand (gripping racquet or relaxed walking hand)
+    drawAnimeHand(
+      ctx,
+      hndP.x,
+      hndP.y,
+      Math.atan2(hndP.y - elbP.y, hndP.x - elbP.x),
+      h * 0.027,
+      armSkin,
+      armDeepShadow,
+      animeInk,
+      arm.hasRacquet ? 'grip' : 'open',
+      arm.side
+    );
   };
 
   // Draw any arm that is behind the torso first (proper 3D occlusion during side-profile pan)
@@ -494,74 +580,124 @@ function drawIntroPlayerCharacter(
     drawArm(arm, true);
   }
 
-  // --- 3. Shorts & Athletic Torso ---
-  ctx.beginPath();
-  ctx.moveTo(waistBounds.minX, waistBounds.y);
-  ctx.lineTo(waistBounds.maxX, waistBounds.y);
-  ctx.lineTo(shortsBotBounds.maxX, shortsBotBounds.y);
-  ctx.lineTo(shortsBotBounds.minX, shortsBotBounds.y);
-  ctx.closePath();
+  // --- 3. Sculpted Sports-Anime Shorts & Athletic Torso ---
+  const traceShorts = () => {
+    ctx.beginPath();
+    ctx.moveTo(waistBounds.minX, waistBounds.y);
+    ctx.lineTo(waistBounds.maxX, waistBounds.y);
+    ctx.lineTo(shortsBotBounds.maxX, shortsBotBounds.y);
+    ctx.lineTo(shortsBotBounds.minX, shortsBotBounds.y);
+    ctx.closePath();
+  };
+  traceShorts();
   ctx.fillStyle = shorts;
   ctx.fill();
 
+  const wMidX = (waistBounds.minX + waistBounds.maxX) * 0.5;
+  const sMidX = (shortsBotBounds.minX + shortsBotBounds.maxX) * 0.5;
   ctx.beginPath();
-  ctx.moveTo(shBounds.minX, shBounds.y);
-  ctx.lineTo(shBounds.maxX, shBounds.y);
-  ctx.lineTo(waistBounds.maxX, waistBounds.y + h * 0.014);
-  ctx.lineTo(waistBounds.minX, waistBounds.y + h * 0.014);
+  ctx.moveTo(wMidX, waistBounds.y);
+  ctx.lineTo(waistBounds.maxX, waistBounds.y);
+  ctx.lineTo(shortsBotBounds.maxX, shortsBotBounds.y);
+  ctx.lineTo(sMidX, shortsBotBounds.y);
   ctx.closePath();
+  ctx.fillStyle = shortsShadow;
+  ctx.fill();
+
+  traceShorts();
+  ctx.strokeStyle = ANIME_INK;
+  ctx.lineWidth = animeInk;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  const shMidX = (shBounds.minX + shBounds.maxX) * 0.5;
+  const traceTorso = () => {
+    ctx.beginPath();
+    ctx.moveTo(shBounds.minX, shBounds.y);
+    ctx.quadraticCurveTo(shMidX, shBounds.y - h * 0.016, shBounds.maxX, shBounds.y);
+    ctx.lineTo(waistBounds.maxX, waistBounds.y + h * 0.014);
+    ctx.quadraticCurveTo(wMidX, waistBounds.y + h * 0.022, waistBounds.minX, waistBounds.y + h * 0.014);
+    ctx.closePath();
+  };
+
+  traceTorso();
   ctx.fillStyle = jersey;
   ctx.fill();
 
-  // Subtle 3D shading on left side of torso
-  const shMidX = (shBounds.minX + shBounds.maxX) * 0.5;
-  const wMidX = (waistBounds.minX + waistBounds.maxX) * 0.5;
+  ctx.save();
+  traceTorso();
+  ctx.clip();
+
+  // Hard-edged cel-shadow flank on jersey
   ctx.beginPath();
-  ctx.moveTo(shBounds.minX, shBounds.y);
-  ctx.lineTo(shMidX, shBounds.y);
-  ctx.lineTo(wMidX, waistBounds.y + h * 0.014);
-  ctx.lineTo(waistBounds.minX, waistBounds.y + h * 0.014);
+  ctx.moveTo(shBounds.minX - h * 0.02, shBounds.y - h * 0.02);
+  ctx.lineTo(shMidX, shBounds.y - h * 0.02);
+  ctx.lineTo(wMidX, waistBounds.y + h * 0.03);
+  ctx.lineTo(waistBounds.minX - h * 0.02, waistBounds.y + h * 0.03);
   ctx.closePath();
   ctx.fillStyle = jerseyShadow;
-  ctx.globalAlpha = clamp(alpha * 0.5, 0, 1);
+  ctx.globalAlpha = clamp(alpha * 0.56, 0, 1);
   ctx.fill();
   ctx.globalAlpha = clamp(alpha, 0, 1);
 
   // Forest-emerald chest/back athletic band + crisp lime trim
-  const bandX = lerp(shBounds.minX, waistBounds.minX, 0.24) + (shBounds.maxX - shBounds.minX) * 0.06;
-  const bandW = (lerp(shBounds.maxX, waistBounds.maxX, 0.24) - lerp(shBounds.minX, waistBounds.minX, 0.24)) * 0.88;
-  const bandY = lerp(shBounds.y, waistBounds.y, 0.22);
+  const bandX = lerp(shBounds.minX, waistBounds.minX, 0.24) - h * 0.01;
+  const bandW = lerp(shBounds.maxX, waistBounds.maxX, 0.24) - lerp(shBounds.minX, waistBounds.minX, 0.24) + h * 0.02;
+  const bandY = lerp(shBounds.y, waistBounds.y, 0.24);
   ctx.fillStyle = jerseyAccent;
-  ctx.fillRect(bandX, bandY, bandW, Math.max(2, h * 0.023));
+  ctx.fillRect(bandX, bandY, bandW, Math.max(2, h * 0.024));
   ctx.fillStyle = '#DCF218';
-  ctx.fillRect(bandX, bandY + Math.max(2, h * 0.023), bandW, Math.max(1, h * 0.008));
+  ctx.fillRect(bandX, bandY + Math.max(2, h * 0.024), bandW, Math.max(1.2, h * 0.009));
+  ctx.restore();
 
-  // --- 4. Neck & Head ---
-  drawTaperedLimb(ctx, neckBase.x, neckBase.y, headCenter.x, headCenter.y + h * 0.042, h * 0.025, h * 0.022, skinShadow);
-  const headR = h * 0.056;
-  ctx.beginPath();
-  ctx.arc(headCenter.x, headCenter.y, headR, 0, Math.PI * 2);
-  ctx.fillStyle = facingBack ? hair : skin;
-  ctx.fill();
+  traceTorso();
+  ctx.strokeStyle = ANIME_INK;
+  ctx.lineWidth = animeInk;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
 
-  if (facingBack) {
-    ctx.beginPath();
-    ctx.arc(headCenter.x, headCenter.y + headR * 0.55, headR * 0.44, 0, Math.PI);
-    ctx.fillStyle = skinShadow;
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(headCenter.x, headCenter.y - headR * 0.08, headR * 1.01, Math.PI * 1.05, Math.PI * 1.95);
-    ctx.strokeStyle = 'rgba(245, 228, 174, 0.35)';
-    ctx.lineWidth = Math.max(1.2, h * 0.008);
-    ctx.stroke();
-  } else {
-    ctx.beginPath();
-    ctx.arc(headCenter.x, headCenter.y - headR * 0.16, headR * 1.02, Math.PI * 1.02, Math.PI * 1.98);
-    ctx.fillStyle = hair;
-    ctx.fill();
-    ctx.fillStyle = jerseyAccent;
-    ctx.fillRect(headCenter.x - headR * 0.96, headCenter.y - headR * 0.46, headR * 1.92, Math.max(2, headR * 0.28));
-  }
+  // Collarbone V-neck, collar trim & sports-anime jersey cloth folds
+  drawAnimeTorsoDetails(ctx, {
+    neckX: neckBase.x,
+    neckY: shBounds.y - h * 0.004,
+    shLX: shBounds.minX,
+    shLY: shBounds.y,
+    shRX: shBounds.maxX,
+    shRY: shBounds.y,
+    hipLX: waistBounds.minX,
+    hipLY: waistBounds.y + h * 0.014,
+    hipRX: waistBounds.maxX,
+    hipRY: waistBounds.y + h * 0.014,
+    scaleH: h,
+    trimColor: jerseyAccent,
+    shadowColor: jerseyShadow,
+    skinColor: skin,
+    facing: facingBack ? 'back' : 'front',
+    vNeck: true,
+  });
+
+  // --- 4. Detailed Sports-Anime Head (3D-aware turn during 180° camera pan!) ---
+  const headTurn = clamp(-toCamX / distHoriz, -0.85, 0.85);
+  drawAnimeHead(ctx, {
+    x: headCenter.x,
+    y: headCenter.y,
+    headR: h * 0.064,
+    scaleH: h,
+    skin,
+    skinShadow,
+    hair,
+    eyeColor: '#1E6248',
+    facing: facingBack ? 'back' : 'front',
+    turn: facingBack ? 0 : headTurn,
+    expression: 'focused',
+    hairStyle: 'spiky',
+    headband: '#DCF218',
+    bandanaTails: true,
+    drawNeck: true,
+    neckTargetX: neckBase.x,
+    neckTargetY: shBounds.y + h * 0.01,
+    windPhase: walkPhase * 0.9,
+  });
 
   // Draw foreground arm(s) in front of the torso
   for (const arm of armsFront) {
