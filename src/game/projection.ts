@@ -1,4 +1,5 @@
-import type { CameraMode, PlayExecutionType, Vec3 } from '../types/tennis';
+import type { CameraMode, CourtSurfaceType, PlayExecutionType, Vec3 } from '../types/tennis';
+import { getSurfaceGameplayProfile } from '../data/courtSurfaces';
 
 // ITF Regulation Tennis Court dimensions (meters)
 export const COURT = {
@@ -95,7 +96,7 @@ export function createProjector(
     // gentle ball lead, and clear peripheral sideline orientation so the player never feels dizzy.
     const portraitFactor = Math.max(0, Math.min(1, (1.25 - aspect) / 0.65));
     const eyeX = cameraFocus ? Math.max(-5.0, Math.min(5.0, cameraFocus.x * 0.86)) : 0;
-    const eyeZ = cameraFocus ? Math.max(-14.4, Math.min(-2.1, cameraFocus.z)) : -11.95;
+    const eyeZ = cameraFocus ? Math.max(-16.2, Math.min(-0.42, cameraFocus.z)) : -11.95;
     const eyeY = Math.max(1.56, 1.75 + portraitFactor * 0.14 + cameraEyeBobY);
 
     effectivePos = {
@@ -105,7 +106,7 @@ export function createProjector(
     };
 
     const clampedLookX = Math.max(-2.6, Math.min(2.6, cameraLookX));
-    const clampedLookY = Math.max(0.58, Math.min(1.18, cameraLookY));
+    const clampedLookY = Math.max(0.58, Math.min(15.0, cameraLookY));
     effectiveLookAt = {
       x: clampedLookX,
       y: clampedLookY,
@@ -289,6 +290,7 @@ export interface ShotPhysicsResult {
   bounceTimeMs: number;
   postBounceTimeMs: number;
   postBounceSpeedMph: number;
+  postBounceHeightMult: number;
   peakHeight: number;
   dragFactor: number;
   reactionWindowMs: number;
@@ -320,8 +322,10 @@ export function computeShotPhysics(
   end: Vec3,
   speedMph: number,
   playType: PlayExecutionType,
-  isServe: boolean
+  isServe: boolean,
+  surface: CourtSurfaceType = 'hard'
 ): ShotPhysicsResult {
+  const surfaceProfile = getSurfaceGameplayProfile(surface);
   const v0 = Math.max(18, speedMph * MPH_TO_MPS);
 
   const preDist = Math.hypot(bounce.x - start.x, bounce.z - start.z);
@@ -373,10 +377,12 @@ export function computeShotPhysics(
   // Pre-bounce flight time under exponential aerodynamic drag: t(d) = (exp(k*d) - 1) / (k*v0)
   const preTimeSec = (Math.exp(dragK * preDist) - 1) / (dragK * v0);
 
-  // Calibrated post-bounce speed curve matching real-world serve & groundstroke tables:
-  // (80->50, 95->60, 110->70, 125->80, 140->90, 155->100; 50->30, 65->40, 80->50, 95->60, 110->70)
+  // Calibrated post-bounce speed curve scaled by court surface friction:
+  // Clay grips and slows the ball noticeably; Grass skids through faster with minimal deceleration.
   const basePostBounceMph = Math.max(18, (speedMph - 5) * (2 / 3));
-  const postBounceSpeedMph = Math.round(Math.max(18, basePostBounceMph * postBounceSpinMult));
+  const postBounceSpeedMph = Math.round(
+    Math.max(16, basePostBounceMph * postBounceSpinMult * surfaceProfile.postBounceSpeedMult)
+  );
   const postBounceSpeedMps = postBounceSpeedMph * MPH_TO_MPS;
   const postTimeSec = postDist / postBounceSpeedMps;
 
@@ -386,7 +392,7 @@ export function computeShotPhysics(
   const postBounceTimeMs = Math.max(44, Math.round(postTimeSec * 1000 * MATCH_PACE_SCALE));
   const durationMs = bounceTimeMs + postBounceTimeMs;
 
-  // Physical peak height clearing the 0.914m net cleanly
+  // Physical peak height clearing the 0.914m net cleanly (higher topspin margin on clay, flatter on grass)
   const basePeak = isServe
     ? Math.max(start.y, 2.55)
     : playType === 'Lob'
@@ -395,7 +401,10 @@ export function computeShotPhysics(
         ? Math.max(1.25, Math.min(1.7, start.y + 0.25))
         : playType === 'Overhead Smash'
           ? Math.max(start.y, 2.35)
-          : Math.max(1.32, Math.min(2.85, (1.15 + preTimeSec * 1.15) * arcBoost));
+          : Math.max(
+              1.24,
+              Math.min(3.15, (1.15 + preTimeSec * 1.15) * arcBoost * surfaceProfile.arcHeightMult)
+            );
 
   // Reaction window equals exact physical flight time from opponent contact to player contact
   // (strictly inversely proportional to ball speed — no distorting floor/ceiling clamps)
@@ -406,6 +415,7 @@ export function computeShotPhysics(
     bounceTimeMs,
     postBounceTimeMs,
     postBounceSpeedMph,
+    postBounceHeightMult: surfaceProfile.bounceHeightMult,
     peakHeight: basePeak,
     dragFactor: dragK,
     reactionWindowMs,
@@ -424,7 +434,8 @@ export function sampleBallFlight(
   tRaw: number,
   bounceFrac = 0.68,
   dragStrength = 0.24,
-  noBounce = false
+  noBounce = false,
+  postBounceHeightMult = 1.0
 ): { pos: Vec3; bounced: boolean } {
   const t = Math.max(0, Math.min(1, tRaw));
 
@@ -461,7 +472,10 @@ export function sampleBallFlight(
   const s = applyDragEase(u, dragStrength * 0.75);
   const x = bounce.x + (end.x - bounce.x) * s;
   const z = bounce.z + (end.z - bounce.z) * s;
-  const postPeak = Math.max(end.y * 1.18, 0.72);
+  // Post-bounce apex scales cleanly with surface bounce profile:
+  // Clay kicks up high off the court; Grass skids low and flat.
+  const basePostPeak = Math.max(end.y * 1.18, 0.72);
+  const postPeak = Math.max(0.42, basePostPeak * postBounceHeightMult);
   const y = 2 * (1 - u) * u * postPeak + u * u * end.y;
   return { pos: { x, y: Math.max(0.03, y), z }, bounced: true };
 }

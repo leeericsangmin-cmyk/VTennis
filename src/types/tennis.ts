@@ -99,13 +99,30 @@ export interface RandomizedShotOutcome {
 
 export type MatchPhase =
   | 'POINT_CONFIRM'
+  | 'PRE_MATCH_GREETING'
   | 'POINT_READY'
   | 'AI_SERVE_TOSS'
   | 'PLAYER_SERVE_CHOOSE'
+  | 'PLAYER_SERVE_TOSS'
   | 'BALL_IN_FLIGHT'
   | 'PLAYER_DICTATE'
   | 'POINT_OVER'
+  | 'POST_MATCH_HUG'
   | 'MATCH_OVER';
+
+export type CourtSurfaceType = 'hard' | 'clay' | 'grass';
+
+export interface CourtSurfaceSettings {
+  surface: CourtSurfaceType;
+  customCourtColor: string | null;
+  customApronColor: string | null;
+}
+
+export interface SportsmanshipState {
+  mode: 'greeting' | 'hug';
+  /** Normalized progress in [0, 1] across the sportsmanship animation */
+  progress: number;
+}
 
 export interface ActiveBallFlight {
   actor: 'ai' | 'player';
@@ -118,6 +135,7 @@ export interface ActiveBallFlight {
   bounceTimeMs: number;
   postBounceTimeMs?: number;
   postBounceSpeedMph?: number;
+  postBounceHeightMult?: number;
   dragFactor: number;
   isServe: boolean;
   isVolley?: boolean;
@@ -224,6 +242,14 @@ export interface CourtRenderState {
   aiSplitStep?: number; // 0..1 subtle split-step hop
   aiTossBall: Vec3 | null;
   aiServeTossProgress?: number; // 0..1 while tossing serve
+  playerTossBall?: Vec3 | null;
+  playerServeTossProgress?: number; // 0..1 while user tosses serve
+  playerServeJump?: number; // 0..1 user serve launch jump
+  surfaceSettings?: CourtSurfaceSettings;
+  hoverStandsSurface?: boolean;
+  sportsmanshipState?: SportsmanshipState | null;
+  boxGuideText?: string | null;
+  surfaceGuideText?: string | null;
   opponentId?: string;
   animTimeMs?: number;
   courtSide: CourtSide;

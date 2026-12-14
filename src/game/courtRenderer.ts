@@ -6,10 +6,12 @@ import type {
   ServeZone,
   ShotDirection,
   SlideState,
+  SportsmanshipState,
   Vec3,
 } from '../types/tennis';
 import { COURT, COURT_LEVEL_CAMERA, createProjector } from './projection';
 import { resolveShotDirectionGeometry } from './engine';
+import { COURT_SURFACE_PRESETS, resolveCourtPalette } from '../data/courtSurfaces';
 
 interface PlayerKitPalette {
   skin: string;
@@ -431,6 +433,127 @@ function buildCourtProjector(width: number, height: number, state: CourtRenderSt
     state.cameraLookY ?? 0.72,
     state.cameraRollRad ?? 0
   );
+}
+
+export interface StandsSurfaceBoardRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Computes the screen rectangle of the interactive Court Surface selector mounted
+ * directly inside the spectator stands above the far court.
+ */
+export function computeStandsSurfaceBoardRect(
+  width: number,
+  height: number,
+  state: CourtRenderState
+): StandsSurfaceBoardRect | null {
+  if (state.sportsmanshipState) return null;
+
+  const cameraMode: CameraMode = state.cameraMode ?? (state.followCamera ? 'follow' : 'fixed');
+  const isFirstPerson = cameraMode === 'first_person';
+  const cameraLookX = state.cameraLookX ?? 0;
+  const project = buildCourtProjector(width, height, state);
+
+  const horizonPt = project({ x: isFirstPerson ? cameraLookX : 0, y: 0, z: isFirstPerson ? 120 : 45 });
+  const rawHorizonY = horizonPt.visible ? horizonPt.y : height * (isFirstPerson ? 0.42 : 0.24);
+  const horizonY = Math.max(0, Math.min(height, rawHorizonY));
+  const standsTopY = Math.max(0, horizonY - height * 0.17);
+  const wallTopY = Math.max(0, horizonY - height * 0.078);
+  const standsH = wallTopY - standsTopY;
+
+  if (standsTopY > height * 0.72 || standsH < 14) return null;
+
+  const isCompact = width < 560;
+  const boardW = isCompact ? 132 : 174;
+  const boardH = isCompact ? 30 : 34;
+  const rightMargin = isCompact ? 10 : 18;
+  const x = Math.max(8, width - boardW - rightMargin);
+
+  const minTopY = isCompact ? 54 : 58;
+  const standsMidY = standsTopY + standsH * 0.5;
+  const preferredY =
+    isCompact && state.boxGuideText
+      ? Math.max(minTopY, standsTopY + 3)
+      : standsMidY - boardH * 0.5;
+  const maxTopY = Math.max(minTopY, wallTopY - boardH - 3);
+  const y = Math.max(minTopY, Math.min(maxTopY, preferredY));
+
+  return { x, y, width: boardW, height: boardH };
+}
+
+/**
+ * Computes the screen rectangle of the in-game surface guide callout positioned
+ * directly above the spectator-seats surface toggle (or cleanly to its left if
+ * top HUD headroom is tight in Fixed/Follow camera on short screens).
+ */
+function computeSurfaceGuideCalloutRect(
+  width: number,
+  boardRect: StandsSurfaceBoardRect,
+  text: string
+): { x: number; y: number; width: number; height: number; placement: 'top' | 'left'; label: string } {
+  const isCompact = width < 520;
+  const label = isCompact && text.length > 30 ? 'Try switching courts to change play' : text;
+  const approxCharW = isCompact ? 6.6 : 7.4;
+  const padX = isCompact ? 12 : 16;
+  const maxW = Math.min(width - 20, isCompact ? 248 : 340);
+  const boxW = Math.min(maxW, Math.max(boardRect.width + 12, Math.ceil(label.length * approxCharW) + padX * 2));
+  const boxH = isCompact ? 32 : 36;
+  const gapY = isCompact ? 22 : 26;
+  const minTopHudY = isCompact ? 50 : 54;
+
+  // Prefer placing directly above the surface toggle, right-aligned cleanly within the viewport
+  const topY = boardRect.y - gapY - boxH;
+  if (topY >= minTopHudY) {
+    const rightAlignedX = boardRect.x + boardRect.width - boxW;
+    const x = Math.max(10, Math.min(width - boxW - 10, rightAlignedX));
+    return { x, y: topY, width: boxW, height: boxH, placement: 'top', label };
+  }
+
+  // Fallback when Fixed/Follow camera puts the stands right beneath the top HUD: place to the left
+  const gapX = 22;
+  const leftX = Math.max(10, boardRect.x - gapX - boxW);
+  const y = Math.max(minTopHudY, boardRect.y + (boardRect.height - boxH) * 0.5);
+  return { x: leftX, y, width: boxW, height: boxH, placement: 'left', label };
+}
+
+/**
+ * Generous pointer hit-test (>= 50px touch target) for the spectator-seats Court Surface board
+ * and its active in-game guide callout above it.
+ */
+export function hitTestStandsSurfaceBoard(
+  px: number,
+  py: number,
+  width: number,
+  height: number,
+  state: CourtRenderState
+): boolean {
+  const rect = computeStandsSurfaceBoardRect(width, height, state);
+  if (!rect) return false;
+  const pad = 10;
+  const hitBoard =
+    px >= rect.x - pad &&
+    px <= rect.x + rect.width + pad &&
+    py >= rect.y - pad &&
+    py <= rect.y + rect.height + pad;
+  if (hitBoard) return true;
+
+  if (state.surfaceGuideText) {
+    const guideRect = computeSurfaceGuideCalloutRect(width, rect, state.surfaceGuideText);
+    if (
+      px >= guideRect.x - 6 &&
+      px <= guideRect.x + guideRect.width + 6 &&
+      py >= guideRect.y - 6 &&
+      py <= guideRect.y + guideRect.height + 6
+    ) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 /**
@@ -952,13 +1075,20 @@ function drawAthletePlayer(
   animTimeMs: number,
   slide?: SlideState,
   scramble = 0,
-  stridePhaseRad?: number
+  stridePhaseRad?: number,
+  sportsmanship?: SportsmanshipState | null
 ) {
   const ground = project({ x: pos.x, y: 0, z: pos.z });
   const headTop = project({ x: pos.x, y: 1.82, z: pos.z });
   if (!ground.visible || !headTop.visible) return;
 
   const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+  const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+  const smoothstep = (e0: number, e1: number, x: number) => {
+    const t = clamp01((x - e0) / Math.max(1e-5, e1 - e0));
+    return t * t * (3 - 2 * t);
+  };
+
   const h = Math.max(24, ground.y - headTop.y);
   const moveSpeed = Math.hypot(vel.vx, vel.vz);
   const moveBlend = Math.max(0, Math.min(1, (moveSpeed - 0.35) / 4.2));
@@ -988,6 +1118,20 @@ function drawAthletePlayer(
   const activeSwingSide = isSwinging ? ballSideSign : domHandScreenSign;
   const isBackhandSwing = isSwinging && activeSwingSide !== domHandScreenSign;
 
+  // Authentic multi-stage serve kinematics:
+  // 0.00..0.28: Down-together & toss release
+  // 0.28..0.64: Deep knee bend + coiled Trophy Position (tossing arm skyward, racquet cocked upright)
+  // 0.64..0.88: Explosive leg uncoil + racquet drop ("scratch the back")
+  // 0.88..1.00: Launch jump + full overhead reach into contact
+  const tossActive = serveTossProgress > 0.01;
+  const serveKneeBend = tossActive
+    ? smoothstep(0.18, 0.56, serveTossProgress) * (1 - smoothstep(0.68, 0.92, serveTossProgress))
+    : 0;
+  const servePreJumpLift = tossActive ? smoothstep(0.82, 1.0, serveTossProgress) * h * 0.075 : 0;
+  const serveTrophyCoil = tossActive
+    ? smoothstep(0.24, 0.58, serveTossProgress) * (1 - smoothstep(0.76, 0.94, serveTossProgress))
+    : 0;
+
   // Natural continuous athletic stride cycle (zero phase jumps, damped smoothly during slides)
   const effectiveStrideBlend = Math.min(1.08, (moveBlend + scrambleEase * 0.16) * (1 - slideEase * 0.92));
   const stridePhase = stridePhaseRad ?? (animTimeMs * 0.0085 + (isNearPlayer ? 0 : 1.8));
@@ -1000,26 +1144,35 @@ function drawAthletePlayer(
     h *
     0.007;
 
-  const tossActive = !isNearPlayer && serveTossProgress > 0.01;
-  const tossCrouch = tossActive ? Math.sin(serveTossProgress * Math.PI) * h * 0.05 : 0;
+  const isGreeting = !isNearPlayer && sportsmanship?.mode === 'greeting';
+  const isHugging = !isNearPlayer && sportsmanship?.mode === 'hug';
+  const hugProgress = isHugging && sportsmanship ? sportsmanship.progress : 0;
+  const hugEmbrace = isHugging
+    ? smoothstep(0.32, 0.62, hugProgress) * (1 - smoothstep(0.88, 1.0, hugProgress))
+    : 0;
+
+  const tossCrouch = serveKneeBend * h * 0.092;
   const serveJumpLift =
-    serveJumpProgress > 0.01 ? Math.sin(serveJumpProgress * Math.PI) * h * 0.125 : 0;
+    serveJumpProgress > 0.01 ? Math.sin(serveJumpProgress * Math.PI) * h * 0.145 : 0;
   const splitHopLift =
     splitStepProgress > 0.01 ? Math.sin(splitStepProgress * Math.PI) * h * 0.044 : 0;
-  const airborneLift = Math.max(serveJumpLift, splitHopLift);
+  const airborneLift = Math.max(serveJumpLift, servePreJumpLift, splitHopLift);
 
   // Smoothly eased lunge-slide crouch & athletic sprint lean (compact, well-proportioned)
   const slideDrop = slideEase * h * 0.072;
   const scrambleDrop = scrambleEase * (1 - slideEase * 0.55) * h * 0.038;
+  const hugLeanDrop = hugEmbrace * h * 0.025;
   const verticalBob =
-    Math.abs(strideSin) * h * 0.018 + idlePulse + tossCrouch + slideDrop + scrambleDrop - airborneLift;
+    Math.abs(strideSin) * h * 0.018 + idlePulse + tossCrouch + slideDrop + scrambleDrop + hugLeanDrop - airborneLift;
   const sprintLean = moveDirSmooth * effectiveStrideBlend * h * (0.062 + scrambleEase * 0.028);
   const slideLean = slideDir * slideEase * h * 0.088;
   const swingTwistX = isSwinging
     ? activeSwingSide * (0.06 - hitPhase * 0.115) * h
     : tossActive
-      ? domHandScreenSign * serveTossProgress * h * 0.035
-      : 0;
+      ? domHandScreenSign * (serveTrophyCoil * 0.062 - smoothstep(0.74, 1.0, serveTossProgress) * 0.03) * h
+      : isGreeting && sportsmanship
+        ? Math.sin(sportsmanship.progress * Math.PI * 2) * h * 0.012
+        : 0;
   const torsoShiftX = sprintLean + slideLean + swingTwistX;
 
   const baseX = ground.x;
@@ -1030,13 +1183,18 @@ function drawAthletePlayer(
   const waistY = baseY - h * 0.56 + verticalBob;
   const shoulderY = baseY - h * 0.77 + verticalBob;
   const neckY = baseY - h * 0.81 + verticalBob;
-  const headY = baseY - h * 0.895 + verticalBob;
+  const tossHeadTiltLift = tossActive
+    ? smoothstep(0.14, 0.58, serveTossProgress) * (1 - smoothstep(0.86, 1.0, serveTossProgress)) * h * 0.014
+    : 0;
+  const headY = baseY - h * 0.895 + verticalBob - tossHeadTiltLift;
 
-  // Gaze tracking horizontally toward the ball
+  // Gaze tracking horizontally toward the ball (or warm eye-contact during net sportsmanship)
   const gazeOffset =
-    !isNearPlayer && ballX !== null
-      ? Math.max(-1, Math.min(1, (ballX - pos.x) * 0.25)) * h * 0.014
-      : 0;
+    isGreeting || isHugging
+      ? 0
+      : !isNearPlayer && ballX !== null
+        ? Math.max(-1, Math.min(1, (ballX - pos.x) * 0.25)) * h * 0.014
+        : 0;
 
   ctx.save();
 
@@ -1103,6 +1261,23 @@ function drawAthletePlayer(
   let rightKneeY = runRightKneeY;
   let leftShoeTilt = 0;
   let rightShoeTilt = 0;
+
+  // Deep Trophy Position pinpoint knee flex during serve loading phase
+  if (serveKneeBend > 0.01) {
+    const bendPush = serveKneeBend * h * 0.055;
+    leftKneeX -= domHandScreenSign * bendPush * 0.65;
+    rightKneeX -= domHandScreenSign * bendPush * 0.65;
+    leftKneeY += serveKneeBend * h * 0.032;
+    rightKneeY += serveKneeBend * h * 0.032;
+    // Pinpoint back foot draws slightly closer to front foot at peak trophy load
+    if (domHandScreenSign > 0) {
+      rightFootX = lerp(rightFootX, baseX + h * 0.06, serveKneeBend * 0.55);
+      rightShoeTilt = -0.18 * serveKneeBend;
+    } else {
+      leftFootX = lerp(leftFootX, baseX - h * 0.06, serveKneeBend * 0.55);
+      leftShoeTilt = 0.18 * serveKneeBend;
+    }
+  }
 
   if (slideEase > 0.002) {
     // Compact, anatomically grounded hard-court slide stance (zero rubbery leg stretching)
@@ -1289,35 +1464,91 @@ function drawAthletePlayer(
   ctx.lineWidth = Math.max(1.3, h * 0.014);
   ctx.stroke();
 
-  // Shoulder anchor points
+  // Shoulder anchor points (subtle shoulder tilt during Trophy Position — back shoulder drops lower!)
   const shoulderHalf = h * 0.148;
+  const trophyTiltY = serveTrophyCoil * h * 0.032;
   const leftShoulderX = baseX - shoulderHalf + torsoShiftX;
   const rightShoulderX = baseX + shoulderHalf + torsoShiftX;
   const racketShoulderX = domHandScreenSign > 0 ? rightShoulderX : leftShoulderX;
   const offShoulderX = domHandScreenSign > 0 ? leftShoulderX : rightShoulderX;
+  const racketShoulderY = shoulderY + trophyTiltY;
+  const offShoulderY = shoulderY - trophyTiltY * 0.8;
   const offSign = -domHandScreenSign;
 
-  // Compute racket arm target first so two-handed backhand & full-stretch scrambles look authentic!
+  // Compute racket arm target first so two-handed backhand, Trophy Position serve & net sportsmanship look authentic!
   let elbowX: number;
   let elbowY: number;
   let handX: number;
   let handY: number;
   let racketAngle: number;
 
-  if (tossActive) {
-    const coil = Math.min(1, serveTossProgress * 1.25);
-    elbowX = racketShoulderX + domHandScreenSign * h * (0.12 + coil * 0.045);
-    elbowY = shoulderY + h * (0.04 - coil * 0.1);
-    handX = elbowX + domHandScreenSign * h * (0.04 - coil * 0.03);
-    handY = elbowY - h * (0.06 + coil * 0.1);
-    racketAngle = domHandScreenSign * (0.35 - coil * 0.58);
+  if (isGreeting && sportsmanship) {
+    // Warm friendly racquet tap / wave at the net
+    const wave = Math.sin(sportsmanship.progress * Math.PI * 3.2);
+    elbowX = racketShoulderX + domHandScreenSign * h * 0.1;
+    elbowY = shoulderY + h * (0.04 - Math.abs(wave) * 0.02);
+    handX = elbowX + domHandScreenSign * h * (0.065 + wave * 0.025);
+    handY = elbowY - h * (0.055 + wave * 0.025);
+    racketAngle = domHandScreenSign * (0.28 + wave * 0.18);
+  } else if (isHugging && sportsmanship) {
+    // Warm welcoming hug: arms open wide, then wrap forward in a close celebratory embrace with gentle patting
+    const openArms = smoothstep(0.08, 0.36, hugProgress) * (1 - smoothstep(0.38, 0.62, hugProgress));
+    const pat = Math.sin(hugProgress * Math.PI * 7.5) * hugEmbrace * h * 0.016;
+    elbowX = racketShoulderX + domHandScreenSign * h * (0.12 + openArms * 0.08 - hugEmbrace * 0.04);
+    elbowY = shoulderY + h * (0.08 - openArms * 0.05 - hugEmbrace * 0.06) + pat;
+    handX = elbowX + domHandScreenSign * h * (0.05 + openArms * 0.08 - hugEmbrace * 0.12);
+    handY = elbowY + h * (0.04 - openArms * 0.05 - hugEmbrace * 0.03) + pat;
+    racketAngle = domHandScreenSign * (1.25 + hugEmbrace * 0.55);
+  } else if (tossActive) {
+    // Authentic 4-Stage Pro Serve Mechanics for the Racquet Arm:
+    // 1) Down-together (0..0.28)
+    // 2) Coiled Trophy Position (0.28..0.64): elbow bent ~90° at shoulder height, racquet tip straight UP
+    // 3) Racquet Drop / "Scratch the Back" (0.64..0.88): elbow rises skyward while racquet drops behind back
+    // 4) Explosive Extension (0.88..1.00): full overhead reach straight toward contact apex
+    const u = serveTossProgress;
+    if (u < 0.28) {
+      const t = smoothstep(0, 0.28, u);
+      elbowX = racketShoulderX + domHandScreenSign * h * lerp(0.08, 0.145, t);
+      elbowY = racketShoulderY + h * lerp(0.135, 0.06, t);
+      handX = elbowX + domHandScreenSign * h * lerp(0.04, 0.06, t);
+      handY = elbowY + h * lerp(0.09, -0.04, t);
+      racketAngle = domHandScreenSign * lerp(0.85, 0.22, t);
+    } else if (u < 0.64) {
+      // Iconic Trophy Position: bent elbow cocked back & racquet tip pointing straight to the sky
+      const t = smoothstep(0.28, 0.64, u);
+      elbowX = racketShoulderX + domHandScreenSign * h * lerp(0.145, 0.165, t);
+      elbowY = racketShoulderY + h * lerp(0.06, -0.035, t);
+      handX = elbowX + domHandScreenSign * h * lerp(0.06, 0.015, t);
+      handY = elbowY - h * lerp(0.04, 0.145, t);
+      racketAngle = domHandScreenSign * lerp(0.22, -0.06, t);
+    } else if (u < 0.88) {
+      // Classic Racquet Drop ("Scratch the Back"): elbow drives upward while racquet head drops deeply behind back
+      const t = smoothstep(0.64, 0.88, u);
+      elbowX = racketShoulderX + domHandScreenSign * h * lerp(0.165, 0.1, t);
+      elbowY = racketShoulderY + h * lerp(-0.035, -0.145, t);
+      handX = elbowX - domHandScreenSign * h * lerp(-0.015, 0.065, t);
+      handY = elbowY + h * lerp(-0.145, 0.02, t);
+      // Tip drops cleanly behind the server's shoulder/back
+      racketAngle = domHandScreenSign * lerp(-0.06, -2.55, t);
+    } else {
+      // Explosive upward pronation launch toward overhead contact point
+      const t = smoothstep(0.88, 1.0, u);
+      elbowX = racketShoulderX + domHandScreenSign * h * lerp(0.1, 0.045, t);
+      elbowY = racketShoulderY + h * lerp(-0.145, -0.165, t);
+      handX = elbowX + domHandScreenSign * h * lerp(-0.065, 0.015, t);
+      handY = elbowY + h * lerp(0.02, -0.155, t);
+      racketAngle = domHandScreenSign * lerp(-2.55, 0.08, t);
+    }
   } else if (serveJumpProgress > 0.05 && isSwinging) {
+    // Overhead pronation contact & dynamic across-body follow-through
     const ext = Math.sin(serveJumpProgress * Math.PI);
-    elbowX = racketShoulderX + domHandScreenSign * h * (0.07 - hitPhase * 0.09);
-    elbowY = shoulderY - h * (0.12 * ext - hitPhase * 0.15);
-    handX = elbowX + domHandScreenSign * h * (0.03 - hitPhase * 0.12);
-    handY = elbowY - h * (0.14 * ext - hitPhase * 0.18);
-    racketAngle = domHandScreenSign * (0.18 - hitPhase * 1.75);
+    const snap = smoothstep(0, 0.42, hitPhase);
+    const follow = smoothstep(0.32, 1.0, hitPhase);
+    elbowX = racketShoulderX + domHandScreenSign * h * (0.06 - snap * 0.08 - follow * 0.12);
+    elbowY = shoulderY - h * (0.15 * ext - snap * 0.14 - follow * 0.15);
+    handX = elbowX + domHandScreenSign * h * (0.02 - snap * 0.08 - follow * 0.16);
+    handY = elbowY - h * (0.15 * ext - snap * 0.22 - follow * 0.12);
+    racketAngle = domHandScreenSign * (0.12 - snap * 1.15 - follow * 1.05);
   } else if (isSwinging) {
     const swingSweep = Math.sin(hitPhase * Math.PI);
     const contactReach = Math.max(0, 1 - hitPhase * 2.1);
@@ -1369,21 +1600,53 @@ function drawAthletePlayer(
   }
 
   // Clamp racket arm to anatomical upper-arm & forearm proportions
-  [elbowX, elbowY] = clampJoint(racketShoulderX, shoulderY + h * 0.022, elbowX, elbowY, h * 0.155);
-  [handX, handY] = clampJoint(elbowX, elbowY, handX, handY, h * 0.145);
+  [elbowX, elbowY] = clampJoint(racketShoulderX, racketShoulderY + h * 0.022, elbowX, elbowY, h * 0.16);
+  [handX, handY] = clampJoint(elbowX, elbowY, handX, handY, h * 0.15);
 
-  // 4. Non-racket balance / serve-toss / two-handed-backhand / smooth slide counterbalance arm
+  // 4. Non-racket balance / serve-toss / two-handed-backhand / smooth slide counterbalance / sportsmanship arm
   let offElbowX = offShoulderX + offSign * h * 0.088 - strideCos * h * (0.042 + scrambleEase * 0.022);
-  let offElbowY = shoulderY + h * (0.125 - scrambleEase * 0.02);
+  let offElbowY = offShoulderY + h * (0.125 - scrambleEase * 0.02);
   let offHandX = offElbowX + offSign * h * (0.058 + scrambleEase * 0.024);
   let offHandY = offElbowY + h * (0.082 - scrambleEase * 0.028);
 
-  if (tossActive) {
-    const lift = Math.min(1, serveTossProgress * 1.35);
-    offElbowX = offShoulderX + offSign * h * 0.05;
-    offElbowY = shoulderY - h * (0.04 + lift * 0.12);
-    offHandX = offElbowX + offSign * h * 0.02;
-    offHandY = offElbowY - h * (0.06 + lift * 0.14);
+  if (isGreeting && sportsmanship) {
+    // Warm open-hand greeting wave
+    const wave = Math.sin(sportsmanship.progress * Math.PI * 5.2);
+    offElbowX = offShoulderX + offSign * h * 0.115;
+    offElbowY = offShoulderY - h * 0.02;
+    offHandX = offElbowX + offSign * h * (0.045 + wave * 0.042);
+    offHandY = offElbowY - h * 0.115;
+  } else if (isHugging && sportsmanship) {
+    // Open welcoming arm sweeping forward into a warm embrace
+    const openArms = smoothstep(0.08, 0.36, hugProgress) * (1 - smoothstep(0.38, 0.62, hugProgress));
+    const pat = Math.cos(hugProgress * Math.PI * 7.5) * hugEmbrace * h * 0.015;
+    offElbowX = offShoulderX + offSign * h * (0.12 + openArms * 0.08 - hugEmbrace * 0.03);
+    offElbowY = offShoulderY + h * (0.06 - openArms * 0.07 - hugEmbrace * 0.07) + pat;
+    offHandX = offElbowX + offSign * h * (0.05 + openArms * 0.08 - hugEmbrace * 0.14);
+    offHandY = offElbowY + h * (0.02 - openArms * 0.05 - hugEmbrace * 0.04) + pat;
+  } else if (tossActive) {
+    // Realistic serve tossing arm: rises straight skyward through Trophy Position, then tucks down to drive rotation!
+    const u = serveTossProgress;
+    if (u < 0.66) {
+      const lift = smoothstep(0.04, 0.44, u);
+      offElbowX = offShoulderX + offSign * h * lerp(0.06, 0.04, lift);
+      offElbowY = offShoulderY + h * lerp(0.11, -0.145, lift);
+      offHandX = offElbowX + offSign * h * lerp(0.02, 0.015, lift);
+      offHandY = offElbowY + h * lerp(0.08, -0.145, lift);
+    } else {
+      // Tossing arm tucks swiftly down toward the ribs as the hitting arm drops & whips upward
+      const tuck = smoothstep(0.66, 0.96, u);
+      offElbowX = offShoulderX + offSign * h * lerp(0.04, 0.085, tuck);
+      offElbowY = offShoulderY + h * lerp(-0.145, 0.115, tuck);
+      offHandX = offElbowX + offSign * h * lerp(0.015, -0.075, tuck);
+      offHandY = offElbowY + h * lerp(-0.145, 0.045, tuck);
+    }
+  } else if (serveJumpProgress > 0.05 && isSwinging) {
+    // Tucked balance arm braced tightly against torso during explosive overhead strike
+    offElbowX = offShoulderX + offSign * h * 0.075;
+    offElbowY = shoulderY + h * 0.12;
+    offHandX = baseX + torsoShiftX * 0.55;
+    offHandY = shoulderY + h * 0.15;
   } else if (isBackhandSwing) {
     offElbowX = (offShoulderX + handX) * 0.5 + offSign * h * 0.04;
     offElbowY = Math.max(shoulderY + h * 0.08, (shoulderY + handY) * 0.55);
@@ -1420,8 +1683,8 @@ function drawAthletePlayer(
   }
 
   // Clamp off-arm to anatomical proportions so it never stretches during slides or transitions
-  [offElbowX, offElbowY] = clampJoint(offShoulderX, shoulderY + h * 0.02, offElbowX, offElbowY, h * 0.15);
-  [offHandX, offHandY] = clampJoint(offElbowX, offElbowY, offHandX, offHandY, h * 0.14);
+  [offElbowX, offElbowY] = clampJoint(offShoulderX, offShoulderY + h * 0.02, offElbowX, offElbowY, h * 0.155);
+  [offHandX, offHandY] = clampJoint(offElbowX, offElbowY, offHandX, offHandY, h * 0.145);
 
   drawTaperedLimb(ctx, offShoulderX, shoulderY + h * 0.02, offElbowX, offElbowY, h * 0.034, h * 0.028, kit.skinShadow);
   drawTaperedLimb(ctx, offElbowX, offElbowY, offHandX, offHandY, h * 0.027, h * 0.021, kit.skinShadow);
@@ -1656,27 +1919,45 @@ function drawAthletePlayer(
       ctx.moveTo(headCenterX + gazeOffset + headRx * 0.14, headY - headRy * 0.04);
       ctx.lineTo(headCenterX + gazeOffset + headRx * 0.46, headY - headRy * 0.06);
       ctx.stroke();
+
+      // Warm friendly smile during pre-match greeting & post-match congratulatory hug
+      if (isGreeting || isHugging) {
+        ctx.strokeStyle = 'rgba(28, 18, 16, 0.72)';
+        ctx.lineWidth = Math.max(1.2, h * 0.013);
+        ctx.beginPath();
+        ctx.arc(
+          headCenterX + gazeOffset,
+          headY + headRy * 0.24,
+          headRx * (isHugging ? 0.36 : 0.3),
+          0.14 * Math.PI,
+          0.86 * Math.PI
+        );
+        ctx.stroke();
+      }
     }
   }
 
   // 7. Racket Arm, Tailored Sleeve + Cuff, Wristband & Pro Racket
   const domSleeveEndX = racketShoulderX + (elbowX - racketShoulderX) * 0.46;
-  const domSleeveEndY = shoulderY + h * 0.015 + (elbowY - shoulderY) * 0.46;
-  drawTaperedLimb(ctx, racketShoulderX, shoulderY + h * 0.015, domSleeveEndX, domSleeveEndY, h * 0.046, h * 0.04, kit.jersey);
+  const domSleeveEndY = racketShoulderY + h * 0.015 + (elbowY - racketShoulderY) * 0.46;
+  drawTaperedLimb(ctx, racketShoulderX, racketShoulderY + h * 0.015, domSleeveEndX, domSleeveEndY, h * 0.046, h * 0.04, kit.jersey);
   if (h > 46) {
     const domCuffX = racketShoulderX + (domSleeveEndX - racketShoulderX) * 0.82;
-    const domCuffY = shoulderY + h * 0.015 + (domSleeveEndY - (shoulderY + h * 0.015)) * 0.82;
+    const domCuffY = racketShoulderY + h * 0.015 + (domSleeveEndY - (racketShoulderY + h * 0.015)) * 0.82;
     drawTaperedLimb(ctx, domCuffX, domCuffY, domSleeveEndX, domSleeveEndY, h * 0.041, h * 0.04, kit.jerseyTrim);
   }
-  drawTaperedLimb(ctx, racketShoulderX, shoulderY + h * 0.022, elbowX, elbowY, h * 0.035, h * 0.029, kit.skin);
+  drawTaperedLimb(ctx, racketShoulderX, racketShoulderY + h * 0.022, elbowX, elbowY, h * 0.035, h * 0.029, kit.skin);
   drawTaperedLimb(ctx, elbowX, elbowY, handX, handY, h * 0.028, h * 0.022, kit.skin);
 
   const wristX = elbowX + (handX - elbowX) * 0.78;
   const wristY = elbowY + (handY - elbowY) * 0.78;
   drawTaperedLimb(ctx, wristX, wristY, handX, handY, h * 0.025, h * 0.024, kit.headband ?? kit.jerseyTrim);
 
-  const swooshStrength = isSwinging ? Math.max(0, (swingProgress - 0.3) / 0.7) : 0;
-  drawProRacket(ctx, handX, handY, racketAngle, h, kit, swooshStrength, activeSwingSide);
+  // During the post-match hug, hide the opponent's racquet cleanly so both hands embrace warmly
+  if (!isHugging || hugProgress < 0.22) {
+    const swooshStrength = isSwinging ? Math.max(0, (swingProgress - 0.3) / 0.7) : 0;
+    drawProRacket(ctx, handX, handY, racketAngle, h, kit, swooshStrength, activeSwingSide);
+  }
 
   ctx.restore();
 }
@@ -1717,6 +1998,69 @@ function drawFirstPersonProRacket(
       : 0;
   const isBackhandSide = ballSideOffset < -0.22;
 
+  const isGreeting = state.sportsmanshipState?.mode === 'greeting';
+  const isHugging = state.sportsmanshipState?.mode === 'hug';
+  const sportProg = state.sportsmanshipState?.progress ?? 0;
+
+  // First-Person Post-Match Congratulatory Hug: gently tuck racquet away and show warm foreground embracing arms
+  if (isHugging) {
+    const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+    const sm = (a: number, b: number, x: number) => {
+      const t = clamp01((x - a) / Math.max(1e-5, b - a));
+      return t * t * (3 - 2 * t);
+    };
+    const embrace = sm(0.28, 0.58, sportProg) * (1 - sm(0.88, 1.0, sportProg));
+    if (embrace > 0.02) {
+      const pat = Math.sin(sportProg * Math.PI * 6.5) * embrace * height * 0.012;
+      ctx.save();
+      ctx.globalAlpha = embrace * 0.88;
+      // Left embracing sleeve + warm forearm wrapping smoothly inward toward opponent
+      drawTaperedLimb(
+        ctx,
+        -width * 0.04,
+        height * 1.04,
+        width * (0.14 + embrace * 0.16),
+        height * (0.8 - embrace * 0.18) + pat,
+        scaleBase * 0.095,
+        scaleBase * 0.072,
+        NEAR_PLAYER_KIT.jersey
+      );
+      drawTaperedLimb(
+        ctx,
+        width * (0.14 + embrace * 0.16),
+        height * (0.8 - embrace * 0.18) + pat,
+        width * (0.22 + embrace * 0.2),
+        height * (0.72 - embrace * 0.2) + pat,
+        scaleBase * 0.068,
+        scaleBase * 0.052,
+        NEAR_PLAYER_KIT.skin
+      );
+      // Right embracing sleeve + warm forearm wrapping smoothly inward toward opponent
+      drawTaperedLimb(
+        ctx,
+        width * 1.04,
+        height * 1.04,
+        width * (0.86 - embrace * 0.16),
+        height * (0.8 - embrace * 0.18) - pat,
+        scaleBase * 0.095,
+        scaleBase * 0.072,
+        NEAR_PLAYER_KIT.jersey
+      );
+      drawTaperedLimb(
+        ctx,
+        width * (0.86 - embrace * 0.16),
+        height * (0.8 - embrace * 0.18) - pat,
+        width * (0.78 - embrace * 0.2),
+        height * (0.72 - embrace * 0.2) - pat,
+        scaleBase * 0.068,
+        scaleBase * 0.052,
+        NEAR_PLAYER_KIT.skin
+      );
+      ctx.restore();
+    }
+    return;
+  }
+
   // Smooth natural bob + slide tilt + swing arc
   const idleSwayX = Math.sin(animTimeMs * 0.0026) * 4 * (1 - moveBlend);
   const idleSwayY = Math.cos(animTimeMs * 0.0034) * 3.5 * (1 - moveBlend);
@@ -1730,7 +2074,53 @@ function drawFirstPersonProRacket(
   let anchorY = height * (isDictating ? 1.07 : 0.995) + idleSwayY + runSwayY + slideShiftY;
   let angle = -0.34 + slideDir * slideEase * 0.22 + ballSideOffset * 0.16;
 
-  if (swing > 0.01) {
+  const pServeToss = state.playerServeTossProgress ?? 0;
+  const pServeJump = state.playerServeJump ?? 0;
+
+  if (isGreeting) {
+    // Friendly First-Person greeting racquet wave/tap across the net
+    const wave = Math.sin(sportProg * Math.PI * 3.0);
+    anchorX = width * (isCompact ? 0.68 : 0.66) + wave * width * 0.025;
+    anchorY = height * 0.9 - Math.sin(sportProg * Math.PI) * height * 0.08;
+    angle = -0.42 + wave * 0.18;
+  } else if (pServeToss > 0.01) {
+    // Authentic First-Person Serve Mechanics:
+    // Down-together (0..0.28) -> Trophy Position coiled upright (0.28..0.64) -> Back-scratch drop (0.64..0.88) -> Launch into overhead contact!
+    const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+    const sm = (a: number, b: number, x: number) => {
+      const t = clamp01((x - a) / Math.max(1e-5, b - a));
+      return t * t * (3 - 2 * t);
+    };
+    if (pServeToss < 0.28) {
+      const t = sm(0, 0.28, pServeToss);
+      anchorX = width * (0.76 + t * 0.06);
+      anchorY = height * (1.02 + Math.sin(t * Math.PI) * 0.06 - t * 0.08);
+      angle = -0.34 + t * 0.42;
+    } else if (pServeToss < 0.64) {
+      // Trophy Position: racquet held high and upright along the right periphery
+      const t = sm(0.28, 0.64, pServeToss);
+      anchorX = width * (0.82 + t * 0.04);
+      anchorY = height * (0.94 - t * 0.22);
+      angle = 0.08 - t * 0.14;
+    } else if (pServeToss < 0.88) {
+      // Racquet Drop ("scratch the back"): drops down & coils behind right shoulder
+      const t = sm(0.64, 0.88, pServeToss);
+      anchorX = width * (0.86 + t * 0.05);
+      anchorY = height * (0.72 + t * 0.19);
+      angle = -0.06 + t * 0.72;
+    } else {
+      // Explosive upward acceleration toward overhead contact
+      const t = sm(0.88, 1.0, pServeToss);
+      anchorX = width * (0.91 - t * 0.2);
+      anchorY = height * (0.91 - t * 0.44);
+      angle = 0.66 - t * 1.05;
+    }
+  } else if (pServeJump > 0.04 && swing > 0.01) {
+    // Overhead pronation whip & cross-body follow-through after ball launch
+    anchorX = width * (0.7 - hitPhase * 0.44);
+    anchorY = height * (0.48 + hitPhase * 0.56);
+    angle = -0.35 - hitPhase * 1.45;
+  } else if (swing > 0.01) {
     const dir = isBackhandSide ? -1 : 1;
     anchorX -= dir * swingSweep * width * 0.28;
     anchorY -= swingSweep * height * 0.15;
@@ -2103,6 +2493,93 @@ function drawCourtsideFurniture(
     railColor,
     1.1
   );
+  // Static Seated Chair Umpire inside the elevated tournament chair (facing the court)
+  {
+    const seatPt = project({ x: ux + 0.04, y: 1.88, z: 0 });
+    const headTopPt = project({ x: ux + 0.04, y: 2.74, z: 0 });
+    if (seatPt.visible && headTopPt.visible) {
+      const uh = Math.max(12, seatPt.y - headTopPt.y);
+      const sx = seatPt.x;
+      const sy = seatPt.y;
+      const footPt = project({ x: ux + 0.34, y: 1.4, z: 0 });
+      const kneePt = project({ x: ux + 0.36, y: 1.86, z: 0 });
+
+      ctx.save();
+      // Seated trousers (thighs & calves resting calmly toward footrest)
+      if (kneePt.visible && footPt.visible) {
+        drawTaperedLimb(ctx, sx - uh * 0.04, sy - uh * 0.02, kneePt.x, kneePt.y, uh * 0.095, uh * 0.08, '#C8BC9D');
+        drawTaperedLimb(ctx, kneePt.x, kneePt.y, footPt.x, footPt.y, uh * 0.075, uh * 0.058, '#B6A888');
+        // Shoes on footrest
+        ctx.beginPath();
+        ctx.ellipse(footPt.x + uh * 0.04, footPt.y + uh * 0.02, uh * 0.075, uh * 0.036, 0, 0, Math.PI * 2);
+        ctx.fillStyle = '#1E2528';
+        ctx.fill();
+      }
+
+      // Tailored tournament navy umpire blazer / polo torso
+      const shoulderY = sy - uh * 0.62;
+      ctx.beginPath();
+      ctx.moveTo(sx - uh * 0.16, sy);
+      ctx.lineTo(sx + uh * 0.14, sy);
+      ctx.lineTo(sx + uh * 0.15, shoulderY);
+      ctx.lineTo(sx - uh * 0.17, shoulderY);
+      ctx.closePath();
+      ctx.fillStyle = '#1C324A';
+      ctx.fill();
+
+      // Subtle shaded back flank of jacket
+      ctx.beginPath();
+      ctx.moveTo(sx - uh * 0.16, sy);
+      ctx.lineTo(sx - uh * 0.03, sy);
+      ctx.lineTo(sx - uh * 0.02, shoulderY);
+      ctx.lineTo(sx - uh * 0.17, shoulderY);
+      ctx.closePath();
+      ctx.fillStyle = '#142538';
+      ctx.fill();
+
+      // Crisp white collar V & subtle tournament crest
+      ctx.beginPath();
+      ctx.moveTo(sx - uh * 0.02, shoulderY);
+      ctx.lineTo(sx + uh * 0.08, shoulderY + uh * 0.12);
+      ctx.lineTo(sx + uh * 0.13, shoulderY);
+      ctx.closePath();
+      ctx.fillStyle = '#F2F5F3';
+      ctx.fill();
+
+      // Static arm resting near the scoring tablet
+      const elbowX = sx + uh * 0.06;
+      const elbowY = shoulderY + uh * 0.28;
+      const handX = sx + uh * 0.26;
+      const handY = shoulderY + uh * 0.25;
+      drawTaperedLimb(ctx, sx + uh * 0.03, shoulderY + uh * 0.05, elbowX, elbowY, uh * 0.072, uh * 0.06, '#1C324A');
+      drawTaperedLimb(ctx, elbowX, elbowY, handX, handY, uh * 0.056, uh * 0.044, '#DFB392');
+
+      // Neck, sculpted head (side-3/4 profile facing court), hair & official sun cap
+      const headX = sx + uh * 0.03;
+      const headY = sy - uh * 0.8;
+      drawTaperedLimb(ctx, sx + uh * 0.01, shoulderY, headX, headY + uh * 0.08, uh * 0.06, uh * 0.055, '#CFA07E');
+      ctx.beginPath();
+      ctx.ellipse(headX, headY, uh * 0.115, uh * 0.135, 0, 0, Math.PI * 2);
+      ctx.fillStyle = '#DFB392';
+      ctx.fill();
+
+      // Official navy umpire cap with brim facing court (+x)
+      ctx.beginPath();
+      ctx.ellipse(headX - uh * 0.01, headY - uh * 0.05, uh * 0.125, uh * 0.095, 0, Math.PI, Math.PI * 2);
+      ctx.fillStyle = '#182C42';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(headX + uh * 0.04, headY - uh * 0.055);
+      ctx.lineTo(headX + uh * 0.2, headY - uh * 0.045);
+      ctx.lineTo(headX + uh * 0.14, headY - uh * 0.015);
+      ctx.lineTo(headX + uh * 0.02, headY - uh * 0.03);
+      ctx.closePath();
+      ctx.fillStyle = '#E8EEEA';
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
   // Subtle umpire scoring tablet & microphone arm
   drawPolygon(
     ctx,
@@ -2206,6 +2683,114 @@ function drawCourtsideFurniture(
   }
 }
 
+/**
+ * Draws completely static tournament human line judges behind the far court.
+ */
+function drawStaticBackCourtStaff(
+  ctx: CanvasRenderingContext2D,
+  project: ReturnType<typeof createProjector>
+) {
+  const drawStaticLineJudge = (
+    x: number,
+    z: number,
+    skin: string,
+    skinShadow: string,
+    hair: string
+  ) => {
+    const ground = project({ x, y: 0, z });
+    const top = project({ x, y: 1.66, z });
+    if (!ground.visible || !top.visible) return;
+    const h = Math.max(14, ground.y - top.y);
+    const bx = ground.x;
+    const by = ground.y;
+
+    ctx.save();
+    ctx.globalAlpha = 0.94;
+
+    // Grounded contact shadow
+    ctx.beginPath();
+    ctx.ellipse(bx, by + 1, h * 0.22, h * 0.055, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(5, 11, 9, 0.34)';
+    ctx.fill();
+
+    // Slightly crouched attentive line-judge stance (feet planted shoulder-width, hands on knees)
+    const hipY = by - h * 0.44;
+    const shoulderY = by - h * 0.72;
+    const headY = by - h * 0.86;
+
+    // Legs in tailored navy official trousers + dark shoes
+    const lxFoot = bx - h * 0.115;
+    const rxFoot = bx + h * 0.115;
+    const lxKnee = bx - h * 0.125;
+    const rxKnee = bx + h * 0.125;
+    const kneeY = by - h * 0.23;
+
+    drawTaperedLimb(ctx, bx - h * 0.068, hipY, lxKnee, kneeY, h * 0.052, h * 0.044, '#1B2A3D');
+    drawTaperedLimb(ctx, lxKnee, kneeY, lxFoot, by - h * 0.02, h * 0.042, h * 0.034, '#162333');
+    drawTaperedLimb(ctx, bx + h * 0.068, hipY, rxKnee, kneeY, h * 0.052, h * 0.044, '#21334A');
+    drawTaperedLimb(ctx, rxKnee, kneeY, rxFoot, by - h * 0.02, h * 0.042, h * 0.034, '#1B2A3D');
+
+    ctx.fillStyle = '#181E22';
+    ctx.beginPath();
+    ctx.ellipse(lxFoot, by, h * 0.052, h * 0.022, 0, 0, Math.PI * 2);
+    ctx.ellipse(rxFoot, by, h * 0.052, h * 0.022, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Official navy Grand Slam line-judge polo / jacket with crisp white trim
+    ctx.beginPath();
+    ctx.moveTo(bx - h * 0.12, hipY + h * 0.02);
+    ctx.lineTo(bx + h * 0.12, hipY + h * 0.02);
+    ctx.lineTo(bx + h * 0.15, shoulderY);
+    ctx.lineTo(bx - h * 0.15, shoulderY);
+    ctx.closePath();
+    ctx.fillStyle = '#1E3652';
+    ctx.fill();
+
+    // Crisp white collar & gold tournament crest
+    ctx.beginPath();
+    ctx.moveTo(bx - h * 0.05, shoulderY);
+    ctx.lineTo(bx, shoulderY + h * 0.06);
+    ctx.lineTo(bx + h * 0.05, shoulderY);
+    ctx.strokeStyle = '#F2F5F3';
+    ctx.lineWidth = Math.max(1, h * 0.018);
+    ctx.stroke();
+
+    // Arms poised statically down to knees (classic line-judge watching pose)
+    drawTaperedLimb(ctx, bx - h * 0.14, shoulderY + h * 0.02, bx - h * 0.165, hipY - h * 0.04, h * 0.036, h * 0.03, '#1A3048');
+    drawTaperedLimb(ctx, bx - h * 0.165, hipY - h * 0.04, lxKnee, kneeY - h * 0.02, h * 0.028, h * 0.022, skinShadow);
+    drawTaperedLimb(ctx, bx + h * 0.14, shoulderY + h * 0.02, bx + h * 0.165, hipY - h * 0.04, h * 0.036, h * 0.03, '#1E3652');
+    drawTaperedLimb(ctx, bx + h * 0.165, hipY - h * 0.04, rxKnee, kneeY - h * 0.02, h * 0.028, h * 0.022, skin);
+
+    // Head, hair & official tournament cap
+    ctx.beginPath();
+    ctx.ellipse(bx, headY, h * 0.072, h * 0.086, 0, 0, Math.PI * 2);
+    ctx.fillStyle = skin;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.ellipse(bx, headY - h * 0.03, h * 0.078, h * 0.06, 0, Math.PI, Math.PI * 2);
+    ctx.fillStyle = hair;
+    ctx.fill();
+
+    // Official cap
+    ctx.beginPath();
+    ctx.ellipse(bx, headY - h * 0.035, h * 0.082, h * 0.058, 0, Math.PI, Math.PI * 2);
+    ctx.fillStyle = '#192E47';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(bx, headY - h * 0.032, h * 0.095, h * 0.02, 0, 0, Math.PI);
+    ctx.fillStyle = '#E6ECE8';
+    ctx.fill();
+
+    ctx.restore();
+  };
+
+  // Back-court static human line judges (center service line + far left & right singles lines)
+  drawStaticLineJudge(0, 17.05, '#E0B596', '#C69776', '#2B221E');
+  drawStaticLineJudge(-4.18, 16.95, '#C8926E', '#A87452', '#1C1816');
+  drawStaticLineJudge(4.18, 16.95, '#E9C2A4', '#CCA181', '#543D2B');
+}
+
 export function renderCourtFrame(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -2225,14 +2810,15 @@ export function renderCourtFrame(
 
   // 1. TopSpin-style night-session Grand Slam arena backdrop with stadium floodlight beams
   const horizonPt = project({ x: isFirstPerson ? cameraLookX : 0, y: 0, z: isFirstPerson ? 120 : 45 });
-  const horizonY = horizonPt.visible ? horizonPt.y : height * (isFirstPerson ? 0.42 : 0.24);
+  const rawHorizonY = horizonPt.visible ? horizonPt.y : height * (isFirstPerson ? 0.42 : 0.24);
+  const horizonY = Math.max(0, Math.min(height, rawHorizonY));
 
   const skyGrad = ctx.createLinearGradient(0, 0, 0, Math.max(10, horizonY + 14));
   skyGrad.addColorStop(0, '#070D0C');
   skyGrad.addColorStop(0.54, '#101C19');
   skyGrad.addColorStop(1, '#1A2B26');
   ctx.fillStyle = skyGrad;
-  ctx.fillRect(0, 0, width, Math.max(0, horizonY + 16));
+  ctx.fillRect(0, 0, width, Math.max(0, Math.min(height, horizonY + 16)));
 
   // Soft overhead stadium light glow (gentle atmospheric breathing)
   const lightPulse = 0.085 + Math.sin(animTimeMs * 0.0014) * 0.012;
@@ -2341,14 +2927,21 @@ export function renderCourtFrame(
     ctx.fillRect(brandX - width * 0.1, wallTopY + wallH * 0.62, width * 0.2, 1);
   }
 
-  // Outer court apron ground fill
-  const apronGrad = ctx.createLinearGradient(0, horizonY, 0, height);
-  apronGrad.addColorStop(0, '#13241F');
-  apronGrad.addColorStop(1, '#0C1613');
-  ctx.fillStyle = apronGrad;
-  ctx.fillRect(0, horizonY, width, height - horizonY);
+  // Resolve court surface palette (Hard, Clay, Grass + Custom Court & Apron Colors)
+  const palette = resolveCourtPalette(state.surfaceSettings);
+  const isClay = palette.surface === 'clay';
+  const isGrass = palette.surface === 'grass';
 
-  // 2. Outer court surround polygon (tournament stadium deep slate-emerald)
+  // Outer court apron ground fill (safe when upward serve gaze pushes horizon near viewport bottom)
+  if (height > horizonY) {
+    const apronGrad = ctx.createLinearGradient(0, horizonY, 0, height);
+    apronGrad.addColorStop(0, palette.apronTop);
+    apronGrad.addColorStop(1, palette.apronBot);
+    ctx.fillStyle = apronGrad;
+    ctx.fillRect(0, horizonY, width, height - horizonY);
+  }
+
+  // 2. Outer court surround polygon
   drawPolygon(
     ctx,
     project,
@@ -2358,14 +2951,14 @@ export function renderCourtFrame(
       { x: COURT.apronHalfWidth, y: 0, z: -COURT.apronHalfLength },
       { x: -COURT.apronHalfWidth, y: 0, z: -COURT.apronHalfLength },
     ],
-    '#162B25'
+    palette.apronBot
   );
 
-  // 3. Main playing court surface with realistic TopSpin hard-court lighting sheen
+  // 3. Main playing court surface (Doubles + Singles)
   const courtGrad = ctx.createLinearGradient(0, horizonY, 0, height);
-  courtGrad.addColorStop(0, '#1B4B39');
-  courtGrad.addColorStop(0.52, '#225D48');
-  courtGrad.addColorStop(1, '#1A4837');
+  courtGrad.addColorStop(0, palette.doublesFar);
+  courtGrad.addColorStop(0.52, palette.doublesNear);
+  courtGrad.addColorStop(1, palette.doublesFar);
 
   drawPolygon(
     ctx,
@@ -2380,9 +2973,9 @@ export function renderCourtFrame(
   );
 
   const singlesGrad = ctx.createLinearGradient(0, horizonY, 0, height);
-  singlesGrad.addColorStop(0, '#1F5743');
-  singlesGrad.addColorStop(0.48, '#286C53');
-  singlesGrad.addColorStop(1, '#1E5440');
+  singlesGrad.addColorStop(0, palette.singlesFar);
+  singlesGrad.addColorStop(0.48, palette.singlesMid);
+  singlesGrad.addColorStop(1, palette.singlesNear);
 
   drawPolygon(
     ctx,
@@ -2396,34 +2989,74 @@ export function renderCourtFrame(
     singlesGrad
   );
 
-  // Subtle floodlight specular reflection sheen across the center acrylic surface
-  const sheenPt = project({ x: 0, y: 0, z: 2.5 });
-  if (sheenPt.visible) {
-    const sheenGrad = ctx.createRadialGradient(
-      sheenPt.x,
-      sheenPt.y,
-      width * 0.02,
-      sheenPt.x,
-      sheenPt.y,
-      width * 0.48
-    );
-    sheenGrad.addColorStop(0, 'rgba(220, 248, 232, 0.095)');
-    sheenGrad.addColorStop(0.55, 'rgba(220, 248, 232, 0.028)');
-    sheenGrad.addColorStop(1, 'rgba(220, 248, 232, 0)');
-    drawPolygon(
-      ctx,
-      project,
-      [
-        { x: -COURT.doublesHalfWidth, y: 0.001, z: COURT.halfLength },
-        { x: COURT.doublesHalfWidth, y: 0.001, z: COURT.halfLength },
-        { x: COURT.doublesHalfWidth, y: 0.001, z: -COURT.halfLength },
-        { x: -COURT.doublesHalfWidth, y: 0.001, z: -COURT.halfLength },
-      ],
-      sheenGrad
-    );
+  // Surface-specific texture details: Mowed Grass Stripes, Swept Clay Grain, or Hard-Court Acrylic Sheen
+  if (isGrass) {
+    const stripeCount = 12;
+    const stripeLen = (COURT.halfLength * 2) / stripeCount;
+    for (let s = 0; s < stripeCount; s++) {
+      const z0 = -COURT.halfLength + s * stripeLen;
+      const z1 = z0 + stripeLen;
+      drawPolygon(
+        ctx,
+        project,
+        [
+          { x: -COURT.doublesHalfWidth, y: 0.0008, z: z1 },
+          { x: COURT.doublesHalfWidth, y: 0.0008, z: z1 },
+          { x: COURT.doublesHalfWidth, y: 0.0008, z: z0 },
+          { x: -COURT.doublesHalfWidth, y: 0.0008, z: z0 },
+        ],
+        s % 2 === 0 ? 'rgba(255, 255, 255, 0.055)' : 'rgba(6, 22, 10, 0.075)'
+      );
+    }
+  } else if (isClay) {
+    // Subtle swept red-clay texture bands & warm matte mineral reflection
+    const bandCount = 10;
+    const bandLen = (COURT.halfLength * 2) / bandCount;
+    for (let b = 0; b < bandCount; b++) {
+      const z0 = -COURT.halfLength + b * bandLen;
+      const z1 = z0 + bandLen * 0.55;
+      drawPolygon(
+        ctx,
+        project,
+        [
+          { x: -COURT.doublesHalfWidth, y: 0.0008, z: z1 },
+          { x: COURT.doublesHalfWidth, y: 0.0008, z: z1 },
+          { x: COURT.doublesHalfWidth, y: 0.0008, z: z0 },
+          { x: -COURT.doublesHalfWidth, y: 0.0008, z: z0 },
+        ],
+        b % 2 === 0 ? 'rgba(255, 214, 178, 0.048)' : 'rgba(64, 22, 8, 0.055)'
+      );
+    }
+  } else {
+    // Subtle floodlight specular reflection sheen across the center acrylic hard court
+    const sheenPt = project({ x: 0, y: 0, z: 2.5 });
+    if (sheenPt.visible) {
+      const sheenGrad = ctx.createRadialGradient(
+        sheenPt.x,
+        sheenPt.y,
+        width * 0.02,
+        sheenPt.x,
+        sheenPt.y,
+        width * 0.48
+      );
+      sheenGrad.addColorStop(0, 'rgba(235, 248, 242, 0.095)');
+      sheenGrad.addColorStop(0.55, 'rgba(235, 248, 242, 0.028)');
+      sheenGrad.addColorStop(1, 'rgba(235, 248, 242, 0)');
+      drawPolygon(
+        ctx,
+        project,
+        [
+          { x: -COURT.doublesHalfWidth, y: 0.001, z: COURT.halfLength },
+          { x: COURT.doublesHalfWidth, y: 0.001, z: COURT.halfLength },
+          { x: COURT.doublesHalfWidth, y: 0.001, z: -COURT.halfLength },
+          { x: -COURT.doublesHalfWidth, y: 0.001, z: -COURT.halfLength },
+        ],
+        sheenGrad
+      );
+    }
   }
 
-  // Deterministic authentic Grand Slam hard-court baseline wear patches (lightweight, zero flicker)
+  // Deterministic authentic Grand Slam baseline wear patches adapted per surface
   const wearSpots = [
     { x: 0, z: -11.6, rx: 1.9, rz: 0.85 },
     { x: -3.2, z: -11.7, rx: 1.15, rz: 0.65 },
@@ -2433,7 +3066,11 @@ export function renderCourtFrame(
     { x: 3.1, z: 11.7, rx: 1.1, rz: 0.6 },
   ];
   ctx.save();
-  ctx.fillStyle = 'rgba(180, 218, 198, 0.042)';
+  ctx.fillStyle = isGrass
+    ? 'rgba(182, 152, 102, 0.22)'
+    : isClay
+      ? 'rgba(244, 178, 134, 0.12)'
+      : 'rgba(195, 224, 210, 0.045)';
   for (const spot of wearSpots) {
     const sp = project({ x: spot.x, y: 0.002, z: spot.z });
     if (!sp.visible) continue;
@@ -2449,7 +3086,7 @@ export function renderCourtFrame(
   drawLine3D(ctx, project, { x: -COURT.doublesHalfWidth - 0.08, y: 0.001, z: COURT.halfLength + 0.08 }, { x: -COURT.doublesHalfWidth - 0.08, y: 0.001, z: -COURT.halfLength - 0.08 }, 'rgba(5, 14, 11, 0.32)', 1.5);
   drawLine3D(ctx, project, { x: COURT.doublesHalfWidth + 0.08, y: 0.001, z: COURT.halfLength + 0.08 }, { x: COURT.doublesHalfWidth + 0.08, y: 0.001, z: -COURT.halfLength - 0.08 }, 'rgba(5, 14, 11, 0.32)', 1.5);
 
-  // Fading hard-court shoe skid marks left behind during wide slides
+  // Fading shoe skid marks left behind during wide slides (tinted per surface)
   if (state.skidMarks && state.skidMarks.length > 0) {
     ctx.save();
     ctx.lineCap = 'round';
@@ -2465,8 +3102,12 @@ export function renderCourtFrame(
       ctx.beginPath();
       ctx.moveTo(p0.x, p0.y);
       ctx.lineTo(p1.x, p1.y);
-      ctx.strokeStyle = `rgba(220, 238, 232, ${life * 0.2})`;
-      ctx.lineWidth = Math.max(1.2, Math.min(3.4, p1.scale * 0.05));
+      ctx.strokeStyle = isClay
+        ? `rgba(248, 178, 130, ${life * 0.36})`
+        : isGrass
+          ? `rgba(176, 148, 96, ${life * 0.28})`
+          : `rgba(220, 238, 232, ${life * 0.22})`;
+      ctx.lineWidth = Math.max(1.2, Math.min(3.8, p1.scale * (isClay ? 0.065 : 0.05)));
       ctx.stroke();
     }
     ctx.restore();
@@ -2487,12 +3128,12 @@ export function renderCourtFrame(
 
   drawCourtsideFurniture(ctx, project);
 
-  // 4. Interactive tappable court sections (ZERO text/stats — lowest-error direction stands out visually!)
+  // 4. High-Contrast Interactive Tappable Court Boxes (stands out sharply on Hard, Clay, Grass & custom colors!)
   const interactiveZones = computeInteractiveCourtZones(width, height, state);
   const labelMap = new Map<string, CourtZoneLabelInfo>(
     (state.zoneLabels ?? []).map((item) => [item.id, item])
   );
-  const zonePulse = 0.5 + 0.5 * Math.sin(animTimeMs * 0.0068);
+  const zonePulse = 0.5 + 0.5 * Math.sin(animTimeMs * 0.0072);
 
   if (interactiveZones.length > 0) {
     const isServe = interactiveZones[0].kind === 'serve';
@@ -2505,78 +3146,136 @@ export function renderCourtFrame(
       const isSelected = activeId === zone.id;
       const dimmed = hasHover && !isSelected;
 
-      // Court surface highlight section: lowest-error direction glows boldly in optic lime
-      ctx.beginPath();
-      ctx.moveTo(zone.polygon[0].x, zone.polygon[0].y);
-      for (let i = 1; i < zone.polygon.length; i++) {
-        ctx.lineTo(zone.polygon[i].x, zone.polygon[i].y);
-      }
-      ctx.closePath();
+      const tracePoly = () => {
+        ctx.beginPath();
+        ctx.moveTo(zone.polygon[0].x, zone.polygon[0].y);
+        for (let i = 1; i < zone.polygon.length; i++) {
+          ctx.lineTo(zone.polygon[i].x, zone.polygon[i].y);
+        }
+        ctx.closePath();
+      };
 
+      // High-contrast fill
+      tracePoly();
       if (isSelected) {
-        ctx.fillStyle = isSafest ? 'rgba(220, 242, 24, 0.44)' : 'rgba(220, 242, 24, 0.32)';
-        ctx.strokeStyle = 'rgba(220, 242, 24, 0.98)';
-        ctx.lineWidth = 2.8;
+        ctx.fillStyle = isSafest ? 'rgba(220, 242, 24, 0.5)' : 'rgba(220, 242, 24, 0.4)';
       } else if (isSafest) {
         ctx.fillStyle = dimmed
-          ? 'rgba(220, 242, 24, 0.14)'
-          : `rgba(220, 242, 24, ${0.24 + zonePulse * 0.11})`;
-        ctx.strokeStyle = dimmed
-          ? 'rgba(220, 242, 24, 0.45)'
-          : `rgba(220, 242, 24, ${0.82 + zonePulse * 0.18})`;
-        ctx.lineWidth = dimmed ? 1.8 : 2.6;
+          ? 'rgba(220, 242, 24, 0.18)'
+          : `rgba(220, 242, 24, ${0.32 + zonePulse * 0.14})`;
       } else {
         ctx.fillStyle = dimmed
-          ? 'rgba(235, 248, 242, 0.04)'
-          : `rgba(235, 248, 242, ${0.09 + zonePulse * 0.03})`;
-        ctx.strokeStyle = dimmed
-          ? 'rgba(235, 248, 242, 0.18)'
-          : 'rgba(235, 248, 242, 0.44)';
-        ctx.lineWidth = 1.4;
+          ? 'rgba(255, 255, 255, 0.08)'
+          : `rgba(255, 255, 255, ${0.2 + zonePulse * 0.07})`;
       }
       ctx.fill();
+
+      // Dark outer contrast halo stroke beneath the luminous border so boxes pop on ANY surface color
+      ctx.save();
+      ctx.lineJoin = 'round';
+      tracePoly();
+      ctx.strokeStyle = dimmed ? 'rgba(6, 12, 10, 0.35)' : 'rgba(6, 12, 10, 0.72)';
+      ctx.lineWidth = isSelected ? 6.2 : isSafest ? 5.8 : 4.4;
       ctx.stroke();
 
-      // Subtle crisp pulsing target beacon ring inside the lowest-error court section so it stands out cleanly
-      if (isSafest && !dimmed) {
-        const ringR = (isCompact ? 11 : 14) + zonePulse * 4.5;
+      // Luminous inner box border
+      tracePoly();
+      if (isSelected) {
+        ctx.strokeStyle = '#DCF218';
+        ctx.lineWidth = 3.6;
+      } else if (isSafest) {
+        ctx.strokeStyle = dimmed ? 'rgba(220, 242, 24, 0.55)' : '#DCF218';
+        ctx.lineWidth = dimmed ? 2.2 : 3.3;
+      } else {
+        ctx.strokeStyle = dimmed
+          ? 'rgba(255, 255, 255, 0.35)'
+          : `rgba(255, 255, 255, ${0.86 + zonePulse * 0.14})`;
+        ctx.lineWidth = dimmed ? 1.6 : 2.4;
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      // Crisp corner accent brackets on all 4 corners of each box so each tappable section reads unmistakably
+      if (!dimmed && zone.polygon.length >= 4) {
         ctx.save();
+        ctx.strokeStyle = isSelected || isSafest ? '#DCF218' : '#FFFFFF';
+        ctx.lineWidth = isSelected || isSafest ? 3.0 : 2.3;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        const pts = zone.polygon;
+        for (let ci = 0; ci < pts.length; ci++) {
+          const prev = pts[(ci + pts.length - 1) % pts.length];
+          const cur = pts[ci];
+          const next = pts[(ci + 1) % pts.length];
+          const f = 0.22;
+          ctx.beginPath();
+          ctx.moveTo(cur.x + (prev.x - cur.x) * f, cur.y + (prev.y - cur.y) * f);
+          ctx.lineTo(cur.x, cur.y);
+          ctx.lineTo(cur.x + (next.x - cur.x) * f, cur.y + (next.y - cur.y) * f);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Target beacon inside every tappable box (bold pulsing lime ring on safest, crisp white target ring on others)
+      if (!dimmed) {
+        const ringR = isSafest
+          ? (isCompact ? 12 : 15.5) + zonePulse * 4.5
+          : (isCompact ? 8.5 : 10.5) + zonePulse * 2.2;
+        ctx.save();
+        // Dark contrast backing ellipse for legibility on bright clay/grass/custom colors
         ctx.beginPath();
-        ctx.ellipse(zone.center.x, zone.center.y, ringR, ringR * 0.42, 0, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(255, 255, 255, ${0.55 + zonePulse * 0.35})`;
-        ctx.lineWidth = 1.8;
+        ctx.ellipse(zone.center.x, zone.center.y, ringR + 2, (ringR + 2) * 0.42, 0, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(6, 12, 10, 0.52)';
+        ctx.lineWidth = isSafest ? 3.2 : 2.4;
         ctx.stroke();
 
         ctx.beginPath();
-        ctx.ellipse(zone.center.x, zone.center.y, ringR * 0.45, ringR * 0.19, 0, 0, Math.PI * 2);
-        ctx.fillStyle = '#DCF218';
+        ctx.ellipse(zone.center.x, zone.center.y, ringR, ringR * 0.42, 0, 0, Math.PI * 2);
+        ctx.strokeStyle = isSafest || isSelected
+          ? `rgba(220, 242, 24, ${0.82 + zonePulse * 0.18})`
+          : `rgba(255, 255, 255, ${0.72 + zonePulse * 0.22})`;
+        ctx.lineWidth = isSafest || isSelected ? 2.3 : 1.7;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.ellipse(zone.center.x, zone.center.y, ringR * 0.42, ringR * 0.18, 0, 0, Math.PI * 2);
+        ctx.fillStyle = isSafest || isSelected ? '#DCF218' : '#FFFFFF';
         ctx.fill();
         ctx.restore();
       }
 
-      // Directional trajectory arrow originating from user to far court section
+      // Directional trajectory arrow originating from user to far court section (with dark backing halo)
       const strokeColor = isSelected
-        ? 'rgba(220, 242, 24, 0.98)'
+        ? '#DCF218'
         : isSafest
           ? dimmed
-            ? 'rgba(220, 242, 24, 0.46)'
-            : 'rgba(220, 242, 24, 0.96)'
+            ? 'rgba(220, 242, 24, 0.48)'
+            : '#DCF218'
           : dimmed
-            ? 'rgba(255, 255, 255, 0.18)'
-            : 'rgba(238, 248, 242, 0.56)';
+            ? 'rgba(255, 255, 255, 0.22)'
+            : 'rgba(255, 255, 255, 0.85)';
       ctx.save();
       if (!isSafest || dimmed) {
-        ctx.setLineDash([7, 5]);
-        ctx.lineDashOffset = -(animTimeMs * 0.032) % 24;
+        ctx.setLineDash([8, 5]);
+        ctx.lineDashOffset = -(animTimeMs * 0.032) % 26;
       } else {
         ctx.setLineDash([12, 4]);
         ctx.lineDashOffset = -(animTimeMs * 0.044) % 32;
+      }
+      if (!dimmed) {
+        ctx.beginPath();
+        ctx.moveTo(zone.origin.x, zone.origin.y);
+        ctx.lineTo(zone.arrowTip.x, zone.arrowTip.y);
+        ctx.strokeStyle = 'rgba(6, 12, 10, 0.48)';
+        ctx.lineWidth = isSelected ? 5.4 : isSafest ? 4.8 : 3.4;
+        ctx.stroke();
       }
       ctx.beginPath();
       ctx.moveTo(zone.origin.x, zone.origin.y);
       ctx.lineTo(zone.arrowTip.x, zone.arrowTip.y);
       ctx.strokeStyle = strokeColor;
-      ctx.lineWidth = isSelected ? 3.2 : isSafest ? 2.9 : 1.75;
+      ctx.lineWidth = isSelected ? 3.4 : isSafest ? 3.0 : 2.0;
       ctx.stroke();
       ctx.restore();
       drawArrowhead(
@@ -2585,20 +3284,20 @@ export function renderCourtFrame(
         zone.origin.y,
         zone.arrowTip.x,
         zone.arrowTip.y,
-        isSelected ? 11.5 : isSafest ? 10.5 : 8,
+        isSelected ? 12 : isSafest ? 11 : 8.5,
         strokeColor
       );
     });
   }
 
   // 5. Crisp white ITF court lines
-  const lineColor = 'rgba(247, 249, 247, 0.93)';
+  const lineColor = palette.lineColor;
   const baseW = Math.max(1.2, width * 0.0017);
 
   drawLine3D(ctx, project, { x: -COURT.doublesHalfWidth, y: 0, z: COURT.halfLength }, { x: COURT.doublesHalfWidth, y: 0, z: COURT.halfLength }, lineColor, baseW * 0.95);
   drawLine3D(ctx, project, { x: -COURT.doublesHalfWidth, y: 0, z: -COURT.halfLength }, { x: COURT.doublesHalfWidth, y: 0, z: -COURT.halfLength }, lineColor, baseW * 1.55);
-  drawLine3D(ctx, project, { x: -COURT.doublesHalfWidth, y: 0, z: COURT.halfLength }, { x: -COURT.doublesHalfWidth, y: 0, z: -COURT.halfLength }, 'rgba(247, 249, 247, 0.78)', baseW);
-  drawLine3D(ctx, project, { x: COURT.doublesHalfWidth, y: 0, z: COURT.halfLength }, { x: COURT.doublesHalfWidth, y: 0, z: -COURT.halfLength }, 'rgba(247, 249, 247, 0.78)', baseW);
+  drawLine3D(ctx, project, { x: -COURT.doublesHalfWidth, y: 0, z: COURT.halfLength }, { x: -COURT.doublesHalfWidth, y: 0, z: -COURT.halfLength }, 'rgba(247, 249, 247, 0.8)', baseW);
+  drawLine3D(ctx, project, { x: COURT.doublesHalfWidth, y: 0, z: COURT.halfLength }, { x: COURT.doublesHalfWidth, y: 0, z: -COURT.halfLength }, 'rgba(247, 249, 247, 0.8)', baseW);
   drawLine3D(ctx, project, { x: -COURT.singlesHalfWidth, y: 0, z: COURT.halfLength }, { x: -COURT.singlesHalfWidth, y: 0, z: -COURT.halfLength }, lineColor, baseW * 1.15);
   drawLine3D(ctx, project, { x: COURT.singlesHalfWidth, y: 0, z: COURT.halfLength }, { x: COURT.singlesHalfWidth, y: 0, z: -COURT.halfLength }, lineColor, baseW * 1.15);
   drawLine3D(ctx, project, { x: -COURT.singlesHalfWidth, y: 0, z: COURT.serviceLine }, { x: COURT.singlesHalfWidth, y: 0, z: COURT.serviceLine }, lineColor, baseW);
@@ -2606,6 +3305,9 @@ export function renderCourtFrame(
   drawLine3D(ctx, project, { x: 0, y: 0, z: COURT.serviceLine }, { x: 0, y: 0, z: -COURT.serviceLine }, lineColor, baseW * 1.1);
   drawLine3D(ctx, project, { x: 0, y: 0, z: COURT.halfLength }, { x: 0, y: 0, z: COURT.halfLength - 0.35 }, lineColor, baseW);
   drawLine3D(ctx, project, { x: 0, y: 0, z: -COURT.halfLength }, { x: 0, y: 0, z: -COURT.halfLength + 0.42 }, lineColor, baseW * 1.3);
+
+  // 5b. Static tournament line judges & ball girls poised behind the far court
+  drawStaticBackCourtStaff(ctx, project);
 
   // 6. Expanding court bounce mark
   if (state.bounceMark && state.bounceMark.ageMs < 950) {
@@ -2661,7 +3363,7 @@ export function renderCourtFrame(
 
   drawParticles(true);
 
-  // 7. Far AI opponent (with smooth dynamic sliding & scrambling)
+  // 7. Far AI opponent (with Trophy Position serve mechanics, sliding, scrambling & sportsmanship greeting/hug)
   drawAthletePlayer(
     ctx,
     project,
@@ -2678,7 +3380,8 @@ export function renderCourtFrame(
     animTimeMs,
     state.aiSlide,
     state.aiScramble ?? 0,
-    state.aiStridePhase
+    state.aiStridePhase,
+    state.sportsmanshipState
   );
 
   // AI serve toss ball
@@ -2905,12 +3608,27 @@ export function renderCourtFrame(
     1.6
   );
 
-  // 10. Near-side particles, impact flash, and ball
+  // 10. Near-side particles, impact flash, player serve toss ball, and ball
   drawParticles(false);
   drawHitFlash(false);
   drawBallAndTrail(false);
 
-  // 11. Near user: True First-Person shows ONLY the detailed pro racquet; Follow/Fixed show full athlete
+  if (state.playerTossBall) {
+    const ptp = project(state.playerTossBall);
+    if (ptp.visible) {
+      const r = Math.max(4, Math.min(isFirstPerson ? 26 : 14, ptp.scale * (isFirstPerson ? 0.068 : 0.075)));
+      ctx.beginPath();
+      ctx.arc(ptp.x, ptp.y, r, 0, Math.PI * 2);
+      ctx.fillStyle = '#DCF218';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(ptp.x - r * 0.25, ptp.y - r * 0.25, r * 0.34, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+      ctx.fill();
+    }
+  }
+
+  // 11. Near user: True First-Person shows ONLY the detailed pro racquet (or warm embrace arms during hug); Follow/Fixed show full athlete
   if (isFirstPerson) {
     drawFirstPersonProRacket(ctx, width, height, state, animTimeMs);
   } else {
@@ -2928,8 +3646,8 @@ export function renderCourtFrame(
       state.playerVel ?? { vx: 0, vz: 0 },
       true,
       state.playerSwingProgress,
-      0,
-      0,
+      state.playerServeTossProgress ?? 0,
+      state.playerServeJump ?? 0,
       state.playerSplitStep ?? 0,
       state.ball ? state.ball.x : null,
       'Right-handed',
@@ -2937,8 +3655,262 @@ export function renderCourtFrame(
       animTimeMs,
       state.playerSlide,
       state.playerScramble ?? 0,
-      state.playerStridePhase
+      state.playerStridePhase,
+      state.sportsmanshipState
     );
+  }
+
+  // 11b. Interactive Court Surface Selector Mounted in the Spectator Stands Above the Court
+  const standsBoardRect = computeStandsSurfaceBoardRect(width, height, state);
+  if (standsBoardRect) {
+    const { x: bx, y: by, width: bw, height: bh } = standsBoardRect;
+    const activeSurfaceKey = state.surfaceSettings?.surface ?? 'hard';
+    const preset = COURT_SURFACE_PRESETS[activeSurfaceKey];
+    const swatchHex = state.surfaceSettings?.customCourtColor ?? preset.courtColor;
+    const hovered = Boolean(state.hoverStandsSurface);
+    const guideHighlighted = Boolean(state.surfaceGuideText);
+    const pulseAmt = guideHighlighted ? 0.55 + 0.45 * Math.sin(animTimeMs * 0.0062) : 0;
+
+    ctx.save();
+    // Subtle dark-aluminum support posts anchoring the signage board onto the spectator stands
+    ctx.fillStyle = 'rgba(8, 14, 12, 0.72)';
+    ctx.fillRect(bx + 18, by + bh - 1, 3, 7);
+    ctx.fillRect(bx + bw - 21, by + bh - 1, 3, 7);
+
+    // Outer shadow halo (plus luminous lime highlight ring while in-game nudge points to the toggle)
+    if (guideHighlighted) {
+      fillRoundedRect(
+        ctx,
+        bx - 4,
+        by - 4,
+        bw + 8,
+        bh + 8,
+        10,
+        `rgba(220, 242, 24, ${(0.16 + pulseAmt * 0.16).toFixed(3)})`
+      );
+    }
+    fillRoundedRect(ctx, bx - 1.5, by - 1.5, bw + 3, bh + 3, 8, 'rgba(4, 9, 8, 0.55)');
+    // Stadium balustrade board housing
+    fillRoundedRect(
+      ctx,
+      bx,
+      by,
+      bw,
+      bh,
+      7,
+      hovered ? 'rgba(20, 34, 29, 0.96)' : 'rgba(11, 20, 17, 0.90)',
+      hovered || guideHighlighted ? 'rgba(220, 242, 24, 0.95)' : 'rgba(255, 255, 255, 0.24)',
+      hovered || guideHighlighted ? 1.65 : 1.15
+    );
+
+    // Subtle top rim highlight bar
+    ctx.fillStyle = hovered || guideHighlighted ? 'rgba(220, 242, 24, 0.28)' : 'rgba(255, 255, 255, 0.08)';
+    ctx.fillRect(bx + 8, by + 1.5, bw - 16, 1.5);
+
+    // Active court surface color dot
+    const dotR = isCompact ? 5 : 5.5;
+    const dotX = bx + (isCompact ? 13 : 16);
+    const dotY = by + bh * 0.5;
+    ctx.beginPath();
+    ctx.arc(dotX, dotY, dotR, 0, Math.PI * 2);
+    ctx.fillStyle = swatchHex;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Primary surface label ("Hard Court" / "Clay Court" / "Grass Court")
+    const titleFont = isCompact ? 11 : 12;
+    ctx.font = `600 ${titleFont}px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const primaryLabel = isCompact ? preset.label : `${preset.label} Court`;
+    ctx.fillText(primaryLabel, dotX + dotR + 7, dotY + 0.5);
+
+    // Right-aligned subtle action hint ("Switch") in electric lime
+    const actionFont = isCompact ? 9.5 : 10.5;
+    ctx.font = `600 ${actionFont}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.fillStyle = hovered ? '#FFFFFF' : '#DCF218';
+    ctx.textAlign = 'right';
+    ctx.fillText('SWITCH', bx + bw - (isCompact ? 9 : 11), dotY + 0.5);
+
+    // In-game pointer callout appearing above the surface toggle (matching the highlighted-box guide style)
+    if (state.surfaceGuideText) {
+      const guide = computeSurfaceGuideCalloutRect(width, standsBoardRect, state.surfaceGuideText);
+      const gFontSize = isCompact ? 12 : 13;
+      ctx.font = `600 ${gFontSize}px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      const measuredW = Math.ceil(ctx.measureText(guide.label).width);
+      const padX = isCompact ? 12 : 16;
+      const gW = Math.min(width - 20, Math.max(bw, measuredW + padX * 2));
+      const gH = guide.height;
+      const gX =
+        guide.placement === 'top'
+          ? Math.max(10, Math.min(width - gW - 10, bx + bw - gW))
+          : Math.max(10, bx - 22 - gW);
+      const gY = guide.y;
+
+      const bobPx = Math.sin(animTimeMs * 0.0068) * 2.8;
+      let startX: number;
+      let startY: number;
+      let targetX: number;
+      let targetY: number;
+
+      if (guide.placement === 'top') {
+        startX = Math.max(gX + 18, Math.min(gX + gW - 18, bx + bw * 0.5));
+        startY = gY + gH + 1;
+        targetX = bx + bw * 0.5;
+        targetY = by - 5 + bobPx;
+      } else {
+        startX = gX + gW + 1;
+        startY = gY + gH * 0.5;
+        targetX = bx - 5 + bobPx;
+        targetY = by + bh * 0.5;
+      }
+
+      // Dark outer halo for arrow legibility
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.lineTo(targetX, targetY);
+      ctx.strokeStyle = 'rgba(6, 12, 10, 0.65)';
+      ctx.lineWidth = 4.8;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+
+      // Animated dashed lime indicator shaft pointing directly to the surface toggle
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.lineTo(targetX, targetY);
+      ctx.setLineDash([6, 4]);
+      ctx.lineDashOffset = -(animTimeMs * 0.032) % 20;
+      ctx.strokeStyle = '#DCF218';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      ctx.restore();
+
+      drawArrowhead(ctx, startX, startY, targetX, targetY, 9.5, '#DCF218');
+
+      // Matching high-contrast stadium callout box
+      fillRoundedRect(ctx, gX - 2, gY - 2, gW + 4, gH + 4, 11, 'rgba(5, 11, 9, 0.52)');
+      fillRoundedRect(ctx, gX, gY, gW, gH, 9, 'rgba(13, 21, 18, 0.94)');
+
+      ctx.beginPath();
+      ctx.roundRect(gX, gY, gW, gH, 9);
+      ctx.strokeStyle = 'rgba(220, 242, 24, 0.88)';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(guide.label, gX + gW * 0.5, gY + gH * 0.5 + 0.5, gW - padX * 1.4);
+    }
+
+    ctx.restore();
+  }
+
+  // 12. Unobstructed Stadium-Stands Tap Guide + Animated Indicator Arrows pointing to Highlighted Boxes
+  if (state.boxGuideText && interactiveZones.length > 0) {
+    ctx.save();
+    const labelText = state.boxGuideText;
+    const fontSize = isCompact ? 12.5 : 14;
+    ctx.font = `600 ${fontSize}px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    const textMetrics = ctx.measureText(labelText);
+    const padX = isCompact ? 14 : 18;
+    const boxW = Math.min(width - 24, Math.ceil(textMetrics.width) + padX * 2);
+    const boxH = isCompact ? 34 : 38;
+    const boxX = (width - boxW) * 0.5;
+
+    // Place cleanly inside the stadium stands band (above backwall & far court, safely below top HUD/countdown & surface sign)
+    const minTopY =
+      isCompact && standsBoardRect
+        ? Math.max(86, standsBoardRect.y + standsBoardRect.height + 6)
+        : isCompact
+          ? 86
+          : 92;
+    const standsMidY = standsTopY + Math.max(0, wallTopY - standsTopY) * 0.52;
+    const maxTopY = Math.max(minTopY, wallTopY - boxH * 0.65);
+    const boxY = Math.max(minTopY, Math.min(maxTopY, standsMidY - boxH * 0.5));
+    const boxBottomY = boxY + boxH;
+
+    // Sort highlighted zones left-to-right so indicator arrows fan smoothly without crossing
+    const sortedZones = [...interactiveZones].sort((a, b) => a.center.x - b.center.x);
+    const bobPx = Math.sin(animTimeMs * 0.0068) * 3.2;
+
+    sortedZones.forEach((zone, idx) => {
+      const info = labelMap.get(zone.id);
+      const isSafest = Boolean(info?.isSafest);
+
+      // Anchor each arrow evenly along the bottom edge of the stands text box
+      const frac = sortedZones.length === 1 ? 0.5 : (idx + 0.5) / sortedZones.length;
+      const startX = boxX + boxW * (0.2 + frac * 0.6);
+      const startY = boxBottomY + 2;
+
+      // Target the top-center boundary of each highlighted box so arrows never cover the box interior
+      let topY = Infinity;
+      for (const pt of zone.polygon) {
+        if (pt.y < topY) topY = pt.y;
+      }
+      const targetX = zone.center.x;
+      const targetY = Math.max(startY + 26, (Number.isFinite(topY) ? topY : zone.center.y) - 8 + bobPx);
+
+      // Gentle quadratic curve fanning cleanly out from the stands text box down to the highlighted box
+      const ctrlX = startX + (targetX - startX) * 0.58;
+      const ctrlY = startY + (targetY - startY) * 0.32;
+
+      // Dark outer halo for effortless readability across wall, crowd & court lines
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.quadraticCurveTo(ctrlX, ctrlY, targetX, targetY);
+      ctx.strokeStyle = 'rgba(6, 12, 10, 0.62)';
+      ctx.lineWidth = isSafest ? 5.2 : 4.0;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+
+      // Luminous dashed indicator shaft animated smoothly downward toward the highlighted box
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.quadraticCurveTo(ctrlX, ctrlY, targetX, targetY);
+      ctx.setLineDash(isSafest ? [8, 5] : [6, 5]);
+      ctx.lineDashOffset = -(animTimeMs * 0.036) % 26;
+      ctx.strokeStyle = isSafest ? '#DCF218' : 'rgba(255, 255, 255, 0.9)';
+      ctx.lineWidth = isSafest ? 2.8 : 2.1;
+      ctx.stroke();
+      ctx.restore();
+
+      // Crisp arrowhead aligned to the tangent at the tip of the quadratic curve
+      const tanX = targetX - ctrlX;
+      const tanY = targetY - ctrlY;
+      const tipTailX = targetX - tanX * 0.2;
+      const tipTailY = targetY - tanY * 0.2;
+      drawArrowhead(
+        ctx,
+        tipTailX,
+        tipTailY,
+        targetX,
+        targetY,
+        isSafest ? 11 : 9,
+        isSafest ? '#DCF218' : '#FFFFFF'
+      );
+    });
+
+    // Crisp stadium-stands callout box
+    fillRoundedRect(ctx, boxX - 2, boxY - 2, boxW + 4, boxH + 4, 11, 'rgba(5, 11, 9, 0.52)');
+    fillRoundedRect(ctx, boxX, boxY, boxW, boxH, 9, 'rgba(13, 21, 18, 0.93)');
+
+    ctx.beginPath();
+    ctx.roundRect(boxX, boxY, boxW, boxH, 9);
+    ctx.strokeStyle = 'rgba(220, 242, 24, 0.82)';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(labelText, boxX + boxW * 0.5, boxY + boxH * 0.5 + 0.5, boxW - padX * 1.4);
+    ctx.restore();
   }
 
   ctx.restore();

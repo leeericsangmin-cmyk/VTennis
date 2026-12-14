@@ -33,6 +33,10 @@ import {
   type RacquetCustomization,
 } from '../data/racquets';
 import { prepareHDCanvas } from '../game/courtRenderer';
+import {
+  HALL_INTRO_DURATION_MS,
+  renderHallOpeningAnimation,
+} from '../game/hallIntroRenderer';
 import { SELFIE_DIMENSION_OPTIONS, type SelfieFormat } from '../game/hallwayRenderer';
 import {
   hitTestRacquetShowcase,
@@ -105,6 +109,16 @@ export function RacquetHallView({
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches
   );
+  const [introActive, setIntroActive] = useState(!reducedMotionRef.current);
+  const introActiveRef = useRef(!reducedMotionRef.current);
+  const introElapsedRef = useRef(0);
+
+  const skipIntro = useCallback(() => {
+    if (!introActiveRef.current) return;
+    introActiveRef.current = false;
+    introElapsedRef.current = HALL_INTRO_DURATION_MS;
+    setIntroActive(false);
+  }, []);
 
   useEffect(() => {
     selectedIdRef.current = selectedRacquetId;
@@ -164,6 +178,13 @@ export function RacquetHallView({
   // Keyboard navigation
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (introActiveRef.current) {
+        if (e.key === 'Escape' || e.key === ' ' || e.key === 'Enter') {
+          e.preventDefault();
+          skipIntro();
+        }
+        return;
+      }
       if (showDirectory || inspectedRacquet || showSelfieModal || showCustomizeModal) {
         if (e.key === 'Escape') {
           setShowDirectory(false);
@@ -183,7 +204,7 @@ export function RacquetHallView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [goToIndex, inspectedRacquet, showCustomizeModal, showDirectory, showSelfieModal]);
+  }, [goToIndex, inspectedRacquet, showCustomizeModal, showDirectory, showSelfieModal, skipIntro]);
 
   // Regenerate text-free social media photo whenever dimension changes
   useEffect(() => {
@@ -226,15 +247,36 @@ export function RacquetHallView({
       if (canvas) {
         const prepared = prepareHDCanvas(canvas);
         if (prepared) {
-          renderRacquetHallFrame(prepared.ctx, prepared.width, prepared.height, {
-            cameraPos: cameraPosRef.current,
-            walkVelocity: walkVelocityRef.current,
-            walkPhase: walkPhaseRef.current,
-            animTimeMs: animTimeRef.current,
-            selectedRacquetId: selectedIdRef.current,
-            customizations: customizationsRef.current,
-            reducedMotion: reducedMotionRef.current,
-          });
+          const drawLiveRacquetHall = () => {
+            renderRacquetHallFrame(prepared.ctx, prepared.width, prepared.height, {
+              cameraPos: cameraPosRef.current,
+              walkVelocity: walkVelocityRef.current,
+              walkPhase: walkPhaseRef.current,
+              animTimeMs: animTimeRef.current,
+              selectedRacquetId: selectedIdRef.current,
+              customizations: customizationsRef.current,
+              reducedMotion: reducedMotionRef.current,
+            });
+          };
+
+          if (introActiveRef.current) {
+            introElapsedRef.current += dtMs;
+            const progress = Math.min(1, introElapsedRef.current / HALL_INTRO_DURATION_MS);
+            renderHallOpeningAnimation(
+              prepared.ctx,
+              prepared.width,
+              prepared.height,
+              progress,
+              'racquets',
+              drawLiveRacquetHall
+            );
+            if (progress >= 1) {
+              introActiveRef.current = false;
+              setIntroActive(false);
+            }
+          } else {
+            drawLiveRacquetHall();
+          }
         }
       }
 
@@ -246,6 +288,10 @@ export function RacquetHallView({
   }, [maxIdx]);
 
   const handleCanvasPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (introActiveRef.current) {
+      skipIntro();
+      return;
+    }
     if (showDirectory || inspectedRacquet || showSelfieModal || showCustomizeModal) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     isScrubbingRef.current = true;
@@ -483,8 +529,30 @@ export function RacquetHallView({
         />
       )}
 
+      {/* Subtle Skip Control During Cinematic Entrance Animation */}
+      {introActive && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] px-4 flex items-center justify-between gap-3">
+          <div className="bg-[#0D1412]/72 backdrop-blur-md border border-white/12 rounded-lg px-3 py-1.5 shadow-lg">
+            <span className="text-xs font-medium tracking-tight text-[#F5E4AE]">
+              Entering Hall of Racquets
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={skipIntro}
+            className="pointer-events-auto min-h-[40px] px-3.5 py-2 rounded-lg bg-[#0D1412]/78 hover:bg-[#16231F] backdrop-blur-md border border-white/18 text-xs font-medium text-white/90 hover:text-white transition-colors whitespace-nowrap cursor-pointer"
+          >
+            Skip Intro
+          </button>
+        </div>
+      )}
+
       {/* Top Minimal Architectural Gallery Header */}
-      <header className="pointer-events-none absolute top-0 inset-x-0 z-20 pt-safe px-2.5 sm:px-4 py-2 flex items-center justify-between gap-2">
+      <header
+        className={`pointer-events-none absolute top-0 inset-x-0 z-20 pt-safe px-2.5 sm:px-4 py-2 flex items-center justify-between gap-2 transition-opacity duration-500 ${
+          introActive ? 'opacity-0 invisible' : 'opacity-100 visible'
+        }`}
+      >
         <div className="pointer-events-auto flex items-center gap-2 sm:gap-3 bg-[#0D1412]/78 backdrop-blur-md border border-white/12 rounded-lg px-2.5 sm:px-3.5 py-1.5 shadow-lg min-w-0">
           <button
             type="button"
@@ -547,7 +615,7 @@ export function RacquetHallView({
       </header>
 
       {/* Newcomer Onboarding Notice: Pick & Customize Your Racquet Before Play */}
-      {isNewcomerOnboarding && showNewcomerBanner && (
+      {!introActive && isNewcomerOnboarding && showNewcomerBanner && (
         <div className="pointer-events-none absolute top-[calc(3.4rem+env(safe-area-inset-top,0px))] inset-x-0 z-20 px-2.5 sm:px-4">
           <div className="pointer-events-auto max-w-lg mx-auto bg-[#131C19]/92 backdrop-blur-md border border-[#DCF218]/35 rounded-xl px-3.5 py-2.5 shadow-xl flex items-start justify-between gap-3">
             <div className="min-w-0 text-left">
@@ -571,7 +639,11 @@ export function RacquetHallView({
       )}
 
       {/* Bottom Floating Navigation: Racquet Name + Click Prompt + Slider + Equip Action */}
-      <footer className="pointer-events-none absolute bottom-0 inset-x-0 z-20 pb-[calc(0.65rem+env(safe-area-inset-bottom,0px))] sm:pb-4 px-2.5 sm:px-4">
+      <footer
+        className={`pointer-events-none absolute bottom-0 inset-x-0 z-20 pb-[calc(0.65rem+env(safe-area-inset-bottom,0px))] sm:pb-4 px-2.5 sm:px-4 transition-opacity duration-500 ${
+          introActive ? 'opacity-0 invisible' : 'opacity-100 visible'
+        }`}
+      >
         <div className="pointer-events-auto max-w-2xl mx-auto bg-[#0D1412]/84 backdrop-blur-md border border-white/12 rounded-xl px-3 sm:px-4 py-2.5 sm:py-3 shadow-2xl">
           <div className="flex items-center justify-between gap-2 mb-1">
             <div className="min-w-0 flex items-center gap-2">

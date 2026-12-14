@@ -2,6 +2,7 @@ import type {
   ActiveBallFlight,
   AIOpponentProfile,
   CourtSide,
+  CourtSurfaceType,
   GroundstrokeType,
   MatchScore,
   PlayExecutionType,
@@ -16,6 +17,7 @@ import type {
   TacticStyle,
   Vec3,
 } from '../types/tennis';
+import { getSurfaceGameplayProfile } from '../data/courtSurfaces';
 import { DIRECTION_LABELS, GROUNDSTROKE_LABELS, SERVE_ZONE_LABELS } from '../data/opponents';
 import {
   selectPresetOpponentMove,
@@ -337,30 +339,32 @@ export function computeRealisticContactZ(
   bounceZ: number,
   depth: ShotDepth,
   speedBucket: ShotSpeedBucket,
-  receiverSign: -1 | 1
+  receiverSign: -1 | 1,
+  surface: CourtSurfaceType = 'hard'
 ): number {
   const absBounce = Math.abs(bounceZ);
+  const surfaceOffset = getSurfaceGameplayProfile(surface).stanceDepthOffset;
 
   if (depth === 'short') {
     if (speedBucket === 'slow') {
-      // Short & slow: player moves forward close to the ball near the service line
-      const forwardZ = Math.max(6.2, Math.min(8.3, absBounce + 1.85));
+      // Short & slow: player moves forward close to the ball (slightly deeper on clay, tighter on grass)
+      const forwardZ = Math.max(5.8, Math.min(9.4, absBounce + 1.85 + surfaceOffset * 0.42));
       return receiverSign * forwardZ;
     }
-    // Short & fast/medium: ball carries through; player stays in no-man's land or near baseline
+    // Short & fast/medium: ball carries through; clay pushes stance further back behind baseline
     const holdBackZ =
-      speedBucket === 'fast'
-        ? 10.3 + Math.random() * 1.35 // 10.3 .. 11.65 (baseline / deep no-man's land)
-        : 9.2 + Math.random() * 1.25; // 9.2 .. 10.45 (no-man's land)
-    return receiverSign * holdBackZ;
+      (speedBucket === 'fast'
+        ? 10.3 + Math.random() * 1.35 // 10.3 .. 11.65 on hard
+        : 9.2 + Math.random() * 1.25) + // 9.2 .. 10.45 on hard
+      surfaceOffset * 0.78;
+    return receiverSign * Math.max(8.1, Math.min(13.8, holdBackZ));
   }
 
-  // Deep / Mid bounce: fast drives keep player near baseline/no-man's land; slow allows normal 8ft contact
-  const baseZ = absBounce + 2.44;
-  const clampedZ =
-    speedBucket === 'slow'
-      ? Math.max(9.6, Math.min(12.4, baseZ))
-      : Math.max(10.6, Math.min(12.8, baseZ));
+  // Deep / Mid bounce: Clay shifts contact well behind the baseline; Grass invites stepping closer inside
+  const baseZ = absBounce + 2.44 + surfaceOffset;
+  const minZ = Math.max(8.8, (speedBucket === 'slow' ? 9.6 : 10.6) + surfaceOffset * 0.85);
+  const maxZ = Math.min(14.9, (speedBucket === 'slow' ? 12.4 : 12.8) + Math.max(0, surfaceOffset) * 1.15);
+  const clampedZ = Math.max(minZ, Math.min(maxZ, baseZ));
   return receiverSign * clampedZ;
 }
 
@@ -407,16 +411,19 @@ export function rollPlayerDictationStance(
   ballX: number,
   ballZ = -11.3,
   incomingDepth?: ShotDepth,
-  incomingSpeed?: ShotSpeedBucket
+  incomingSpeed?: ShotSpeedBucket,
+  surface: CourtSurfaceType = 'hard'
 ): PlayerStanceDecision {
+  const surfaceOffset = getSurfaceGameplayProfile(surface).stanceDepthOffset;
   const clampedBallX = Math.max(-5.85, Math.min(5.85, ballX));
   const allowForward = incomingDepth === 'short' && incomingSpeed === 'slow';
-  const maxForwardZ = allowForward ? -6.1 : -9.2;
-  const clampedBallZ = Math.max(-12.6, Math.min(maxForwardZ, ballZ));
+  const maxForwardZ = allowForward ? -6.1 : Math.max(-11.2, Math.min(-8.2, -9.2 - surfaceOffset * 0.65));
+  const deepLimitZ = Math.max(-15.0, -12.6 - Math.max(0, surfaceOffset) * 1.15);
+  const clampedBallZ = Math.max(deepLimitZ, Math.min(maxForwardZ, ballZ));
   const randomDepthJitter = Math.random() * 0.45 - 0.22;
   const randomLateralJitter = Math.random() * 0.26 - 0.13;
   const basePlayerZ = Math.max(
-    -12.85,
+    deepLimitZ - 0.25,
     Math.min(maxForwardZ, clampedBallZ - 0.3 + randomDepthJitter)
   );
 
@@ -568,7 +575,8 @@ export function generateAIServe(
   side: CourtSide,
   serveAttempt: 1 | 2 = 1,
   returnPosition: ReturnPosition = 'standard',
-  preferredServeId?: string
+  preferredServeId?: string,
+  surface: CourtSurfaceType = 'hard'
 ): {
   zone: ServeZone;
   flight: ActiveBallFlight;
@@ -579,6 +587,7 @@ export function generateAIServe(
   isServeAndVolley: boolean;
   presetName: string;
 } {
+  const surfaceProfile = getSurfaceGameplayProfile(surface);
   const preset = selectPresetOpponentServe(opponent, serveAttempt, preferredServeId);
   const { zone, depth, speedBucket, playType } = preset;
 
@@ -598,8 +607,10 @@ export function generateAIServe(
   if (zone === 'out_wide') bounceX = (3.3 + preset.bounceXNorm * 0.58) * sign;
 
   const isError = Math.random() < preset.faultRate;
-  // Occasional Serve & Volley rush after a valid opponent serve
-  const isServeAndVolley = !isError && Math.random() < (serveAttempt === 1 ? 0.22 : 0.14);
+  // Serve & Volley frequency adapts to surface (rare on clay, frequent on grass)
+  const baseSVChance = serveAttempt === 1 ? 0.22 : 0.14;
+  const svChance = Math.min(0.62, baseSVChance * surfaceProfile.serveAndVolleyMult);
+  const isServeAndVolley = !isError && Math.random() < svChance;
 
   const baseBounceZ =
     depth === 'short' ? -4.65 : depth === 'long' ? -5.85 : -5.3;
@@ -608,13 +619,15 @@ export function generateAIServe(
   const endX =
     bounceX +
     (zone === 'out_wide' ? 1.45 * sign : zone === 'down_the_t' ? 0.1 * sign : 0.2 * sign);
-  const endZ = returnPosition === 'up' ? -10.35 : returnPosition === 'deep' ? -13.75 : -11.95;
+  const baseEndZ = returnPosition === 'up' ? -10.35 : returnPosition === 'deep' ? -13.75 : -11.95;
+  const endZ = Math.max(-15.25, Math.min(-9.4, baseEndZ - surfaceProfile.stanceDepthOffset));
 
   const start: Vec3 = { x: aiStartX, y: 2.68, z: 11.75 };
   const bounce: Vec3 = { x: bounceX, y: 0, z: bounceZ };
-  const end: Vec3 = { x: endX, y: 1.05, z: endZ };
+  const endY = Math.max(0.74, Math.min(1.42, 1.05 + surfaceProfile.contactYOffset));
+  const end: Vec3 = { x: endX, y: endY, z: endZ };
 
-  const physics = computeShotPhysics(start, bounce, end, speedMph, playType, true);
+  const physics = computeShotPhysics(start, bounce, end, speedMph, playType, true, surface);
 
   const flight: ActiveBallFlight = {
     actor: 'ai',
@@ -627,6 +640,7 @@ export function generateAIServe(
     bounceTimeMs: physics.bounceTimeMs,
     postBounceTimeMs: physics.postBounceTimeMs,
     postBounceSpeedMph: physics.postBounceSpeedMph,
+    postBounceHeightMult: physics.postBounceHeightMult,
     dragFactor: physics.dragFactor,
     isServe: true,
     hasBounced: false,
@@ -667,20 +681,22 @@ export function getOpponentServeAceChance(
   speedBucket: ShotSpeedBucket,
   speedMph: number,
   serveAttempt: 1 | 2,
-  returnPosition: ReturnPosition
+  returnPosition: ReturnPosition,
+  surface: CourtSurfaceType = 'hard'
 ): number {
+  const surfaceProfile = getSurfaceGameplayProfile(surface);
   const styleFactor = opponent.aceFactor;
 
   // Body (middle) serves almost never produce outright aces except rare 135+ mph cannons
   if (zone === 'middle') {
     if (serveAttempt === 1 && speedBucket === 'fast' && speedMph >= 135 && styleFactor >= 1.5) {
-      return 0.03;
+      return 0.03 * surfaceProfile.aceChanceMult;
     }
     return 0;
   }
 
   // Base corner ace probability for a balanced baseline server (styleFactor = 1.0)
-  let baseChance =
+  const baseChance =
     speedBucket === 'fast' ? 0.14 : speedBucket === 'medium' ? 0.048 : 0.016;
 
   // Scale by opponent play style (Big-Serve Attacker ~1.95x, Counterpuncher ~0.28x)
@@ -705,7 +721,10 @@ export function getOpponentServeAceChance(
   const depthMult = returnPosition === 'deep' ? 0.72 : returnPosition === 'up' ? 1.25 : 1.0;
   chance *= depthMult;
 
-  return Math.max(0, Math.min(0.42, chance));
+  // Surface impact: Clay drastically reduces aces; Grass rewards big serves with more aces
+  chance *= surfaceProfile.aceChanceMult;
+
+  return Math.max(0, Math.min(0.48, chance));
 }
 
 export interface ShotErrorProfile {
@@ -726,9 +745,11 @@ export function getShotErrorChance(
   kind: ShotContextKind,
   tactic: TacticStyle,
   direction: ShotDirection | ServeZone,
-  returnPosition?: ReturnPosition
+  returnPosition?: ReturnPosition,
+  surface: CourtSurfaceType = 'hard'
 ): ShotErrorProfile {
   const isMiddle = direction === 'middle';
+  const surfaceProfile = getSurfaceGameplayProfile(surface);
 
   let base = 0.07;
   if (kind === 'serve') {
@@ -744,12 +765,13 @@ export function getShotErrorChance(
       base = isMiddle ? 0.03 : 0.08;
     }
   } else {
-    // Groundstroke or Return
+    // Groundstroke or Return (clay slows bounce for higher rally consistency; grass skids fast)
     if (tactic === 'fast') {
       base = isMiddle ? 0.11 : 0.2;
     } else {
       base = isMiddle ? 0.03 : 0.07;
     }
+    base *= surfaceProfile.groundstrokeErrorMult;
   }
 
   if (kind === 'return' && returnPosition) {
@@ -776,7 +798,8 @@ export function generatePlayerServe(
   zone: ServeZone,
   tactic: TacticStyle,
   side: CourtSide,
-  aiReturnZ = 12.2
+  aiReturnZ = 12.2,
+  surface: CourtSurfaceType = 'hard'
 ): {
   flight: ActiveBallFlight;
   outcome: RandomizedShotOutcome;
@@ -784,6 +807,7 @@ export function generatePlayerServe(
   aiStartX: number;
   aiGuessedZone: ServeZone;
 } {
+  const surfaceProfile = getSurfaceGameplayProfile(surface);
   const depth = pickRandom(DEPTH_OPTIONS);
   const speedBucket: ShotSpeedBucket = tactic === 'fast' ? 'fast' : 'slow';
   const speedMph =
@@ -809,16 +833,16 @@ export function generatePlayerServe(
         ? 5.5 + Math.random() * 0.65
         : 4.8 + Math.random() * 0.65;
 
-  const errorProfile = getShotErrorChance('serve', tactic, zone);
+  const errorProfile = getShotErrorChance('serve', tactic, zone, undefined, surface);
   const isError = Math.random() < errorProfile.errorChance;
 
   // A middle serve can NEVER be an ace if the returner reacts Middle.
-  // It can only be a wrong-footed ace if the opponent intentionally guesses Left or Right.
+  // Surface ace multiplier: far fewer aces on Clay, markedly more aces on Grass.
   let aiGuessedZone: ServeZone = zone;
   let isWinner = false;
   if (!isError) {
     if (errorProfile.isMiddle) {
-      const oppGuessSideChance = tactic === 'fast' ? 0.12 : 0.04;
+      const oppGuessSideChance = (tactic === 'fast' ? 0.12 : 0.04) * surfaceProfile.aceChanceMult;
       if (Math.random() < oppGuessSideChance) {
         aiGuessedZone = Math.random() < 0.5 ? 'down_the_t' : 'out_wide';
         isWinner = true;
@@ -827,7 +851,10 @@ export function generatePlayerServe(
         isWinner = false;
       }
     } else {
-      const cornerAceChance = tactic === 'fast' ? 0.34 : 0.1;
+      const cornerAceChance = Math.min(
+        0.56,
+        (tactic === 'fast' ? 0.34 : 0.1) * surfaceProfile.aceChanceMult
+      );
       if (Math.random() < cornerAceChance) {
         aiGuessedZone =
           Math.random() < 0.55
@@ -845,9 +872,10 @@ export function generatePlayerServe(
 
   const start: Vec3 = { x: playerStartX, y: 2.65, z: -11.75 };
   const bounce: Vec3 = { x: bounceX, y: 0, z: isError ? 6.85 : bounceZ };
-  const end: Vec3 = { x: endX, y: 1.05, z: aiReturnZ };
+  const endY = Math.max(0.74, Math.min(1.42, 1.05 + surfaceProfile.contactYOffset));
+  const end: Vec3 = { x: endX, y: endY, z: aiReturnZ };
 
-  const physics = computeShotPhysics(start, bounce, end, speedMph, playType, true);
+  const physics = computeShotPhysics(start, bounce, end, speedMph, playType, true, surface);
 
   return {
     flight: {
@@ -861,6 +889,7 @@ export function generatePlayerServe(
       bounceTimeMs: physics.bounceTimeMs,
       postBounceTimeMs: physics.postBounceTimeMs,
       postBounceSpeedMph: physics.postBounceSpeedMph,
+      postBounceHeightMult: physics.postBounceHeightMult,
       dragFactor: physics.dragFactor,
       isServe: true,
       hasBounced: false,
@@ -899,8 +928,10 @@ export function generatePlayerDictatedShot(
   attackBonus = false,
   shotKind: 'return' | 'groundstroke' | 'volley' = 'groundstroke',
   returnPosition?: ReturnPosition,
-  targetAtNet = false
+  targetAtNet = false,
+  surface: CourtSurfaceType = 'hard'
 ): { flight: ActiveBallFlight; outcome: RandomizedShotOutcome } {
+  const surfaceProfile = getSurfaceGameplayProfile(surface);
   const isVolley = shotKind === 'volley';
   const depth: ShotDepth = isVolley ? (Math.random() < 0.65 ? 'short' : 'mid') : pickRandom(DEPTH_OPTIONS);
   const speedBucket: ShotSpeedBucket = tactic === 'fast' ? 'fast' : 'slow';
@@ -936,7 +967,7 @@ export function generatePlayerDictatedShot(
         : 7.0 + Math.random() * 2.0;
 
   const aiStretch = Math.abs(targetX - aiCurrentX);
-  const errorProfile = getShotErrorChance(shotKind, tactic, direction, returnPosition);
+  const errorProfile = getShotErrorChance(shotKind, tactic, direction, returnPosition, surface);
   const isError = Math.random() < errorProfile.errorChance;
 
   // Aiming Middle lowers error risk, but gives the computer a clear chance to react & stay in the rally
@@ -964,6 +995,11 @@ export function generatePlayerDictatedShot(
     winnerChance += 0.05;
   }
 
+  // Surface impact on point length: Clay extends groundstroke rallies; Grass rewards winners earlier
+  if (!isVolley) {
+    winnerChance *= surfaceProfile.groundstrokeWinnerMult;
+  }
+
   // If opponent is waiting at the net, let the volley exchange happen more frequently unless extreme corner
   if (targetAtNet && !isVolley) {
     winnerChance *= 0.55;
@@ -985,19 +1021,20 @@ export function generatePlayerDictatedShot(
     Math.min(6.3, targetX + (targetX - geom.strikeX) * lateralCarryFactor + extraTopspinAngle)
   );
   const defaultEndZ = isWinner
-    ? 13.6
-    : computeRealisticContactZ(finalBounceZ, depth, speedBucket, 1);
+    ? 13.6 + Math.max(0, surfaceProfile.stanceDepthOffset) * 0.7
+    : computeRealisticContactZ(finalBounceZ, depth, speedBucket, 1, surface);
 
   const interceptAtNet = targetAtNet && !isError && !isWinner;
+  const contactY = Math.max(0.74, Math.min(1.42, 1.0 + surfaceProfile.contactYOffset));
   const start: Vec3 = {
     x: geom.strikeX,
-    y: isVolley ? 1.32 : 1.02,
+    y: isVolley ? 1.32 : contactY,
     z: isVolley ? Math.max(-4.5, Math.min(-2.1, fromPos.z)) : fromPos.z,
   };
   const bounce: Vec3 = { x: targetX, y: 0, z: finalBounceZ };
   const end: Vec3 = interceptAtNet
     ? { x: Math.max(-3.7, Math.min(3.7, targetX * 0.85)), y: 1.32, z: 2.85 }
-    : { x: defaultEndX, y: 1.0, z: defaultEndZ };
+    : { x: defaultEndX, y: contactY, z: defaultEndZ };
 
   const physics = computeShotPhysics(
     start,
@@ -1005,7 +1042,8 @@ export function generatePlayerDictatedShot(
     end,
     speedMph,
     playType,
-    false
+    false,
+    surface
   );
   const durationMs = interceptAtNet ? Math.max(290, physics.bounceTimeMs) : physics.durationMs;
 
@@ -1021,6 +1059,7 @@ export function generatePlayerDictatedShot(
       bounceTimeMs: interceptAtNet ? durationMs : physics.bounceTimeMs,
       postBounceTimeMs: interceptAtNet ? 0 : physics.postBounceTimeMs,
       postBounceSpeedMph: physics.postBounceSpeedMph,
+      postBounceHeightMult: physics.postBounceHeightMult,
       dragFactor: physics.dragFactor,
       isServe: false,
       isVolley,
@@ -1056,8 +1095,10 @@ export function generateAutoPlayerShot(
   shotKind: 'return' | 'groundstroke' | 'volley' = 'groundstroke',
   returnPosition?: ReturnPosition,
   preferredMoveId?: string,
-  targetAtNet = false
+  targetAtNet = false,
+  surface: CourtSurfaceType = 'hard'
 ): { flight: ActiveBallFlight; outcome: RandomizedShotOutcome; presetName: string } {
+  const surfaceProfile = getSurfaceGameplayProfile(surface);
   const isVolley = shotKind === 'volley';
   const preset = selectPresetPlayerAutoMove(shotKind === 'return' ? 'return' : 'groundstroke', preferredMoveId);
   const { direction, tactic, depth: presetDepth, speedBucket: presetSpeedBucket } = preset;
@@ -1080,7 +1121,11 @@ export function generateAutoPlayerShot(
     ? 4.4 + Math.random() * 3.0
     : Math.max(4.4, Math.min(11.3, baseBounceZ + preset.bounceZAdjust));
 
-  let errorChance = isVolley ? (tactic === 'fast' ? 0.14 : 0.05) : preset.errorRate;
+  let errorChance = isVolley
+    ? tactic === 'fast'
+      ? 0.14
+      : 0.05
+    : preset.errorRate * surfaceProfile.groundstrokeErrorMult;
   if (shotKind === 'return' && returnPosition === 'up') errorChance += 0.04;
   else if (shotKind === 'return' && returnPosition === 'deep') errorChance = Math.max(0.02, errorChance - 0.02);
 
@@ -1089,6 +1134,7 @@ export function generateAutoPlayerShot(
   const isMiddle = direction === 'middle';
   let winnerChance = isMiddle ? 0.03 : isVolley ? 0.28 : preset.winnerBonus;
   if (!isMiddle && aiStretch > 4.2) winnerChance += 0.1;
+  if (!isVolley) winnerChance *= surfaceProfile.groundstrokeWinnerMult;
   if (targetAtNet && !isVolley) winnerChance *= 0.5;
   const isWinner = !isError && Math.random() < Math.min(0.45, winnerChance);
 
@@ -1105,19 +1151,20 @@ export function generateAutoPlayerShot(
     Math.min(6.3, targetX + (targetX - geom.strikeX) * lateralCarryFactor + extraTopspinAngle)
   );
   const defaultEndZ = isWinner
-    ? 13.6
-    : computeRealisticContactZ(finalBounceZ, depth, speedBucket, 1);
+    ? 13.6 + Math.max(0, surfaceProfile.stanceDepthOffset) * 0.7
+    : computeRealisticContactZ(finalBounceZ, depth, speedBucket, 1, surface);
 
   const interceptAtNet = targetAtNet && !isError && !isWinner;
+  const contactY = Math.max(0.74, Math.min(1.42, 1.0 + surfaceProfile.contactYOffset));
   const start: Vec3 = {
     x: geom.strikeX,
-    y: isVolley ? 1.32 : 1.02,
+    y: isVolley ? 1.32 : contactY,
     z: isVolley ? Math.max(-4.5, Math.min(-2.1, fromPos.z)) : fromPos.z,
   };
   const bounce: Vec3 = { x: targetX, y: 0, z: finalBounceZ };
   const end: Vec3 = interceptAtNet
     ? { x: Math.max(-3.7, Math.min(3.7, targetX * 0.85)), y: 1.32, z: 2.85 }
-    : { x: defaultEndX, y: 1.0, z: defaultEndZ };
+    : { x: defaultEndX, y: contactY, z: defaultEndZ };
 
   const physics = computeShotPhysics(
     start,
@@ -1125,7 +1172,8 @@ export function generateAutoPlayerShot(
     end,
     speedMph,
     playType,
-    false
+    false,
+    surface
   );
   const durationMs = interceptAtNet ? Math.max(290, physics.bounceTimeMs) : physics.durationMs;
 
@@ -1141,6 +1189,7 @@ export function generateAutoPlayerShot(
       bounceTimeMs: interceptAtNet ? durationMs : physics.bounceTimeMs,
       postBounceTimeMs: interceptAtNet ? 0 : physics.postBounceTimeMs,
       postBounceSpeedMph: physics.postBounceSpeedMph,
+      postBounceHeightMult: physics.postBounceHeightMult,
       dragFactor: physics.dragFactor,
       isServe: false,
       isVolley,
@@ -1259,7 +1308,8 @@ export function generateAIShot(
   favorShortBall = false,
   fromNetVolley = false,
   preferredMoveId?: string,
-  targetAtNet = false
+  targetAtNet = false,
+  surface: CourtSurfaceType = 'hard'
 ): {
   direction: ShotDirection;
   groundstroke: GroundstrokeType;
@@ -1268,6 +1318,7 @@ export function generateAIShot(
   reactionWindowMs: number;
   presetName: string;
 } {
+  const surfaceProfile = getSurfaceGameplayProfile(surface);
   const preset = selectPresetOpponentMove(
     opponent,
     aiHasDictation,
@@ -1296,7 +1347,10 @@ export function generateAIShot(
     ? -(4.4 + Math.random() * 3.4)
     : Math.max(-11.3, Math.min(-4.5, baseBounceZ + preset.bounceZAdjust));
 
-  const isError = Math.random() < (fromNetVolley ? Math.max(0.06, preset.errorRate) : preset.errorRate);
+  const effectiveErrorRate = fromNetVolley
+    ? Math.max(0.06, preset.errorRate)
+    : preset.errorRate * surfaceProfile.groundstrokeErrorMult;
+  const isError = Math.random() < effectiveErrorRate;
   const finalBounceZ = isError ? -12.6 : bounceZ;
   const isAngled =
     direction !== 'middle' &&
@@ -1310,19 +1364,20 @@ export function generateAIShot(
     Math.min(6.3, targetX + (targetX - geom.strikeX) * lateralCarryFactor + extraTopspinAngle)
   );
   const defaultEndZ = fromNetVolley
-    ? Math.max(-11.4, Math.min(-7.2, finalBounceZ - 2.35))
-    : computeRealisticContactZ(finalBounceZ, depth, speedBucket, -1);
+    ? Math.max(-12.4, Math.min(-7.2, finalBounceZ - 2.35 - surfaceProfile.stanceDepthOffset * 0.45))
+    : computeRealisticContactZ(finalBounceZ, depth, speedBucket, -1, surface);
 
   const interceptAtNet = targetAtNet && !isError;
+  const contactY = Math.max(0.74, Math.min(1.42, 1.0 + surfaceProfile.contactYOffset));
   const start: Vec3 = {
     x: geom.strikeX,
-    y: fromNetVolley ? 1.32 : 1.05,
+    y: fromNetVolley ? 1.32 : contactY,
     z: fromNetVolley ? Math.min(4.4, Math.max(2.1, fromPos.z)) : fromPos.z,
   };
   const bounce: Vec3 = { x: targetX, y: 0, z: finalBounceZ };
   const end: Vec3 = interceptAtNet
     ? { x: Math.max(-3.6, Math.min(3.6, targetX * 0.82)), y: 1.32, z: -2.85 }
-    : { x: defaultEndX, y: 1.0, z: defaultEndZ };
+    : { x: defaultEndX, y: contactY, z: defaultEndZ };
 
   const physics = computeShotPhysics(
     start,
@@ -1330,7 +1385,8 @@ export function generateAIShot(
     end,
     speedMph,
     playType,
-    false
+    false,
+    surface
   );
   const durationMs = interceptAtNet ? Math.max(300, physics.bounceTimeMs) : physics.durationMs;
 
@@ -1348,6 +1404,7 @@ export function generateAIShot(
       bounceTimeMs: interceptAtNet ? durationMs : physics.bounceTimeMs,
       postBounceTimeMs: interceptAtNet ? 0 : physics.postBounceTimeMs,
       postBounceSpeedMph: physics.postBounceSpeedMph,
+      postBounceHeightMult: physics.postBounceHeightMult,
       dragFactor: physics.dragFactor,
       isServe: false,
       isVolley: fromNetVolley,
@@ -1701,7 +1758,8 @@ export function generatePassingShotWinnerFlight(
   actor: 'player' | 'ai',
   fromPos: Vec3,
   netDefenderX: number,
-  preferredSideSign?: -1 | 1
+  preferredSideSign?: -1 | 1,
+  surface: CourtSurfaceType = 'hard'
 ): {
   flight: ActiveBallFlight;
   openSideLabel: 'Left' | 'Right';
@@ -1730,7 +1788,7 @@ export function generatePassingShotWinnerFlight(
   const endZ = targetSign * 13.5;
   const end: Vec3 = { x: endX, y: 0.95, z: endZ };
 
-  const physics = computeShotPhysics(start, bounce, end, speedMph, 'Flat Drive', false);
+  const physics = computeShotPhysics(start, bounce, end, speedMph, 'Flat Drive', false, surface);
 
   return {
     flight: {
@@ -1744,6 +1802,7 @@ export function generatePassingShotWinnerFlight(
       bounceTimeMs: physics.bounceTimeMs,
       postBounceTimeMs: physics.postBounceTimeMs,
       postBounceSpeedMph: physics.postBounceSpeedMph,
+      postBounceHeightMult: physics.postBounceHeightMult,
       dragFactor: physics.dragFactor,
       isServe: false,
       isVolley: false,

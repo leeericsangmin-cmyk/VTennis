@@ -21,6 +21,10 @@ import {
 import { HALLWAY_CHAMPIONS, type HallwayChampion } from '../data/champions';
 import { prepareHDCanvas } from '../game/courtRenderer';
 import {
+  HALL_INTRO_DURATION_MS,
+  renderHallOpeningAnimation,
+} from '../game/hallIntroRenderer';
+import {
   hitTestHallwayPortrait,
   renderChampionSelfieCard,
   renderHallwayFrame,
@@ -76,6 +80,16 @@ export function HallwayView({
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches
   );
+  const [introActive, setIntroActive] = useState(!reducedMotionRef.current);
+  const introActiveRef = useRef(!reducedMotionRef.current);
+  const introElapsedRef = useRef(0);
+
+  const skipIntro = useCallback(() => {
+    if (!introActiveRef.current) return;
+    introActiveRef.current = false;
+    introElapsedRef.current = HALL_INTRO_DURATION_MS;
+    setIntroActive(false);
+  }, []);
 
   const maxIdx = HALLWAY_CHAMPIONS.length - 1;
   const activeChampion = useMemo(
@@ -113,6 +127,13 @@ export function HallwayView({
   // Keyboard navigation (Left/Right arrows to walk down the hallway, Esc to close modals)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (introActiveRef.current) {
+        if (e.key === 'Escape' || e.key === ' ' || e.key === 'Enter') {
+          e.preventDefault();
+          skipIntro();
+        }
+        return;
+      }
       if (showSelfieModal || showPlayerFinder || inspectedChampion) {
         if (e.key === 'Escape') {
           setShowSelfieModal(false);
@@ -131,7 +152,7 @@ export function HallwayView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [goToIndex, inspectedChampion, showPlayerFinder, showSelfieModal]);
+  }, [goToIndex, inspectedChampion, showPlayerFinder, showSelfieModal, skipIntro]);
 
   // 60fps First-Person Walking Hallway Animation Loop (O(1) constant render time for all 200 players)
   useEffect(() => {
@@ -169,13 +190,34 @@ export function HallwayView({
       if (canvas) {
         const prepared = prepareHDCanvas(canvas);
         if (prepared) {
-          renderHallwayFrame(prepared.ctx, prepared.width, prepared.height, {
-            cameraPos: cameraPosRef.current,
-            walkVelocity: walkVelocityRef.current,
-            walkPhase: walkPhaseRef.current,
-            animTimeMs: animTimeRef.current,
-            reducedMotion: reducedMotionRef.current,
-          });
+          const drawLiveHallway = () => {
+            renderHallwayFrame(prepared.ctx, prepared.width, prepared.height, {
+              cameraPos: cameraPosRef.current,
+              walkVelocity: walkVelocityRef.current,
+              walkPhase: walkPhaseRef.current,
+              animTimeMs: animTimeRef.current,
+              reducedMotion: reducedMotionRef.current,
+            });
+          };
+
+          if (introActiveRef.current) {
+            introElapsedRef.current += dtMs;
+            const progress = Math.min(1, introElapsedRef.current / HALL_INTRO_DURATION_MS);
+            renderHallOpeningAnimation(
+              prepared.ctx,
+              prepared.width,
+              prepared.height,
+              progress,
+              'champions',
+              drawLiveHallway
+            );
+            if (progress >= 1) {
+              introActiveRef.current = false;
+              setIntroActive(false);
+            }
+          } else {
+            drawLiveHallway();
+          }
         }
       }
 
@@ -195,6 +237,10 @@ export function HallwayView({
 
   // Touch/Mouse horizontal swipe on the hallway canvas (and click-portrait to learn more)
   const handleCanvasPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (introActiveRef.current) {
+      skipIntro();
+      return;
+    }
     if (showSelfieModal || showPlayerFinder || inspectedChampion) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     isScrubbingRef.current = true;
@@ -349,8 +395,30 @@ export function HallwayView({
         />
       )}
 
+      {/* Subtle Skip Control During Cinematic Entrance Animation */}
+      {introActive && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] px-4 flex items-center justify-between gap-3">
+          <div className="bg-[#0D1412]/72 backdrop-blur-md border border-white/12 rounded-lg px-3 py-1.5 shadow-lg">
+            <span className="text-xs font-medium tracking-tight text-[#F5E4AE]">
+              Entering Hall of Champions
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={skipIntro}
+            className="pointer-events-auto min-h-[40px] px-3.5 py-2 rounded-lg bg-[#0D1412]/78 hover:bg-[#16231F] backdrop-blur-md border border-white/18 text-xs font-medium text-white/90 hover:text-white transition-colors whitespace-nowrap cursor-pointer"
+          >
+            Skip Intro
+          </button>
+        </div>
+      )}
+
       {/* Top Minimal Architectural Gallery Header */}
-      <header className="pointer-events-none absolute top-0 inset-x-0 z-20 pt-safe px-2.5 sm:px-4 py-2 flex items-center justify-between gap-2">
+      <header
+        className={`pointer-events-none absolute top-0 inset-x-0 z-20 pt-safe px-2.5 sm:px-4 py-2 flex items-center justify-between gap-2 transition-opacity duration-500 ${
+          introActive ? 'opacity-0 invisible' : 'opacity-100 visible'
+        }`}
+      >
         <div className="pointer-events-auto flex items-center gap-2 sm:gap-3 bg-[#0D1412]/78 backdrop-blur-md border border-white/12 rounded-lg px-2.5 sm:px-3.5 py-1.5 shadow-lg min-w-0">
           <button
             type="button"
@@ -409,7 +477,11 @@ export function HallwayView({
       </header>
 
       {/* Bottom Floating Hallway Navigation: Simple Player Name + Portrait Hint + Slide Bar + Selfie Action */}
-      <footer className="pointer-events-none absolute bottom-0 inset-x-0 z-20 pb-[calc(0.65rem+env(safe-area-inset-bottom,0px))] sm:pb-4 px-2.5 sm:px-4">
+      <footer
+        className={`pointer-events-none absolute bottom-0 inset-x-0 z-20 pb-[calc(0.65rem+env(safe-area-inset-bottom,0px))] sm:pb-4 px-2.5 sm:px-4 transition-opacity duration-500 ${
+          introActive ? 'opacity-0 invisible' : 'opacity-100 visible'
+        }`}
+      >
         <div className="pointer-events-auto max-w-2xl mx-auto bg-[#0D1412]/84 backdrop-blur-md border border-white/12 rounded-xl px-3 sm:px-4 py-2.5 sm:py-3 shadow-2xl">
           {/* Simple Player Name & Position Counter */}
           <div className="flex items-center justify-between gap-2 mb-1">

@@ -9,13 +9,11 @@ import {
 import {
   ArrowLeft,
   ArrowRight,
-  BookOpen,
   Check,
   Compass,
   Download,
   Eye,
   Focus,
-  LayoutGrid,
   MoreHorizontal,
   Palette,
   RotateCcw,
@@ -36,6 +34,8 @@ import type {
   CourtRenderState,
   CourtSide,
   CourtSkidMark,
+  CourtSurfaceSettings,
+  CourtSurfaceType,
   CourtZoneLabelInfo,
   HitFlashEffect,
   MatchPhase,
@@ -47,12 +47,22 @@ import type {
   ShotDepth,
   ShotDirection,
   ShotSpeedBucket,
+  SportsmanshipState,
   TacticStyle,
   Vec3,
 } from '../types/tennis';
 import {
+  APRON_COLOR_SWATCHES,
+  COURT_COLOR_SWATCHES,
+  COURT_SURFACE_PRESETS,
+  getSurfaceGameplayProfile,
+  loadCourtSurfaceSettings,
+  saveCourtSurfaceSettings,
+} from '../data/courtSurfaces';
+import {
   computeInteractiveCourtZones,
   hitTestInteractiveCourtZone,
+  hitTestStandsSurfaceBoard,
   prepareHDCanvas,
   renderCourtFrame,
 } from '../game/courtRenderer';
@@ -115,7 +125,10 @@ interface MatchViewProps {
 }
 
 const DECISION_WINDOW_MS = 8000;
-const TOSS_DURATION_MS = 340;
+const TOSS_DURATION_MS = 760;
+const PLAYER_SERVE_TOSS_DURATION_MS = 780;
+const PRE_MATCH_GREETING_MS = 2350;
+const POST_MATCH_HUG_MS = 2650;
 const READY_DURATION_MS = 180;
 const SECOND_SERVE_DELAY_MS = 900;
 const CAMERA_MODE_STORAGE_KEY = 'vtennis_camera_mode_v2';
@@ -222,8 +235,24 @@ const NET_Z_AI = 2.85;
 const PLAYER_SERVE_VOLLEY_CHANCE = 0.24;
 const LOB_RESPONSE_CHANCE = 0.28;
 
-// Pre-set return depth pool (1st serve never stands inside baseline; 2nd serve may step inside baseline)
-function getPresetReturnPosition(cursor: number, serveAttempt: 1 | 2): ReturnPosition {
+// Return depth adapts to surface: Clay stands deep behind baseline, Grass hugs/steps inside baseline
+function getPresetReturnPosition(
+  cursor: number,
+  serveAttempt: 1 | 2,
+  surface: CourtSurfaceType = 'hard'
+): ReturnPosition {
+  if (surface === 'clay') {
+    if (serveAttempt === 1) {
+      return cursor % 5 === 0 ? 'standard' : 'deep';
+    }
+    return cursor % 3 === 0 ? 'deep' : 'standard';
+  }
+  if (surface === 'grass') {
+    if (serveAttempt === 1) {
+      return cursor % 6 === 0 ? 'deep' : 'standard';
+    }
+    return cursor % 4 === 0 ? 'standard' : 'up';
+  }
   const seq =
     serveAttempt === 2
       ? PRESET_SECOND_SERVE_RETURN_DEPTH_SEQUENCE
@@ -231,23 +260,30 @@ function getPresetReturnPosition(cursor: number, serveAttempt: 1 | 2): ReturnPos
   return seq[cursor % seq.length];
 }
 
-function getReturnZ(pos: ReturnPosition): number {
-  if (pos === 'up') return RETURN_Z_UP;
-  if (pos === 'deep') return RETURN_Z_DEEP;
-  return RETURN_Z_STANDARD;
+function getReturnZ(pos: ReturnPosition, surface: CourtSurfaceType = 'hard'): number {
+  const offset = getSurfaceGameplayProfile(surface).stanceDepthOffset;
+  const baseZ = pos === 'up' ? RETURN_Z_UP : pos === 'deep' ? RETURN_Z_DEEP : RETURN_Z_STANDARD;
+  return Math.max(-15.35, Math.min(-9.4, baseZ - offset));
 }
 
-function rollAIReturnZ(serveAttempt: 1 | 2): number {
+function rollAIReturnZ(serveAttempt: 1 | 2, surface: CourtSurfaceType = 'hard'): number {
+  const profile = getSurfaceGameplayProfile(surface);
+  const offset = profile.stanceDepthOffset;
   if (serveAttempt === 1) {
-    // Never inside the far baseline (+11.885m) on a 1st serve
-    return Math.random() < 0.55
-      ? 11.95 + Math.random() * 0.4
-      : 12.85 + Math.random() * 0.9;
+    // Clay: stands deep behind far baseline (~13.6..15.3m); Grass: hugs baseline (~10.9..12.1m)
+    const standDeep = Math.random() < profile.deepReturnBias;
+    const baseZ = standDeep
+      ? 12.85 + Math.random() * 0.85
+      : 11.95 + Math.random() * 0.4;
+    return Math.max(10.8, Math.min(15.35, baseZ + offset));
   }
-  // On 2nd serve, opponent may step inside the baseline
-  return Math.random() < 0.58
-    ? 10.35 + Math.random() * 0.75
-    : 11.95 + Math.random() * 0.45;
+  // On 2nd serve: Grass steps well inside baseline, Clay stays back behind baseline
+  const stepInChance = surface === 'clay' ? 0.16 : surface === 'grass' ? 0.78 : 0.58;
+  const baseZ =
+    Math.random() < stepInChance
+      ? 10.35 + Math.random() * 0.75
+      : 11.95 + Math.random() * 0.45;
+  return Math.max(9.4, Math.min(14.5, baseZ + offset));
 }
 
 function stepPlayerMovement(
@@ -353,7 +389,11 @@ export function MatchView({
   const [dictateShotKind, setDictateShotKind] = useState<'return' | 'groundstroke' | 'volley'>('groundstroke');
   const [muted, setMuted] = useState(false);
   const [cameraMode, setCameraMode] = useState<CameraMode>(() => readSavedCameraMode());
+  const [surfaceSettings, setSurfaceSettings] = useState<CourtSurfaceSettings>(() =>
+    loadCourtSurfaceSettings()
+  );
   const [showCompactMenu, setShowCompactMenu] = useState(false);
+  const [showSurfaceModal, setShowSurfaceModal] = useState(false);
   const [showOpponentPicker, setShowOpponentPicker] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
   const [showNewcomerExitModal, setShowNewcomerExitModal] = useState(false);
@@ -368,7 +408,6 @@ export function MatchView({
   const hasShownNewcomerExitRef = useRef(false);
   const hasFinishedFirstGameRef = useRef(false);
   const autoStartedRef = useRef(false);
-  const boxGuideRef = useRef<HTMLDivElement | null>(null);
 
   const [countdownMs, setCountdownMs] = useState(0);
   const [countdownTotalMs, setCountdownTotalMs] = useState(DECISION_WINDOW_MS);
@@ -425,7 +464,10 @@ export function MatchView({
   const cameraLookYRef = useRef(0.72);
   const cameraRollRef = useRef(0);
   const selectedRacquetRef = useRef<HallRacquet | null>(selectedRacquet);
+  const surfaceSettingsRef = useRef<CourtSurfaceSettings>(surfaceSettings);
   const aiTossElapsedRef = useRef(0);
+  const playerTossElapsedRef = useRef(0);
+  const sportsmanshipElapsedRef = useRef(0);
   const readyElapsedRef = useRef(0);
 
   const flightRef = useRef<ActiveBallFlight | null>(null);
@@ -454,6 +496,7 @@ export function MatchView({
   const cameraEyeBobYRef = useRef(0);
   const netRippleAgeRef = useRef<number | null>(null);
   const aiServeJumpRef = useRef(0);
+  const playerServeJumpRef = useRef(0);
   const playerSplitStepRef = useRef(0);
   const aiSplitStepRef = useRef(0);
   const cameraRecoilRef = useRef(0);
@@ -466,6 +509,11 @@ export function MatchView({
   );
 
   const pendingServeRef = useRef<PendingAIServe | null>(null);
+  const pendingPlayerServeRef = useRef<{
+    zone: ServeZone;
+    tactic: TacticStyle;
+    isAuto: boolean;
+  } | null>(null);
   const pendingPostFlightRef = useRef<(() => void) | null>(null);
   const flightResolveMetaRef = useRef<{
     waitForAI?: boolean;
@@ -495,6 +543,9 @@ export function MatchView({
     if (isPlayer) {
       cameraRecoilRef.current = isServe ? 1.0 : 0.72;
       aiSplitStepRef.current = 0.85;
+      if (isServe) {
+        playerServeJumpRef.current = 1.0;
+      }
     } else {
       playerSplitStepRef.current = 0.85;
       if (isServe) {
@@ -529,21 +580,23 @@ export function MatchView({
   const spawnBounceDust = useCallback((x: number, z: number, speedMph: number) => {
     if (prefersReducedMotionRef.current) return;
     const next = particlesRef.current;
+    const profile = getSurfaceGameplayProfile(surfaceSettingsRef.current.surface);
     const boost = Math.min(1.5, Math.max(0.75, speedMph / 85));
-    for (let i = 0; i < 5; i += 1) {
-      const angle = (Math.PI * 2 * i) / 5 + Math.random() * 0.5;
+    const puffCount = surfaceSettingsRef.current.surface === 'clay' ? 7 : 5;
+    for (let i = 0; i < puffCount; i += 1) {
+      const angle = (Math.PI * 2 * i) / puffCount + Math.random() * 0.5;
       const spd = (0.85 + Math.random() * 1.35) * boost;
       next.push({
         x,
         y: 0.04,
         z,
         vx: Math.cos(angle) * spd,
-        vy: (1.05 + Math.random() * 1.15) * boost,
+        vy: (1.05 + Math.random() * 1.15) * boost * (surfaceSettingsRef.current.surface === 'clay' ? 1.15 : 1),
         vz: Math.sin(angle) * spd,
         ageMs: 0,
         maxAgeMs: 320 + Math.random() * 160,
         size: 1.7 + Math.random() * 1.5,
-        color: i % 2 === 0 ? 'rgba(232,240,235,0.92)' : 'rgba(220,242,24,0.85)',
+        color: i % 2 === 0 ? profile.bounceDustColors[0] : profile.bounceDustColors[1],
       });
     }
     if (next.length > MAX_COURT_PARTICLES) {
@@ -553,7 +606,7 @@ export function MatchView({
 
   const spawnSlideEffects = useCallback((x: number, z: number, slideDir: number) => {
     const dir = slideDir >= 0 ? 1 : -1;
-    // Short, crisp hard-court shoe scuff mark (fades cleanly without lagging behind)
+    const profile = getSurfaceGameplayProfile(surfaceSettingsRef.current.surface);
     const skids = skidMarksRef.current;
     skids.push({
       x1: x - dir * 0.18,
@@ -561,7 +614,7 @@ export function MatchView({
       x2: x + dir * 0.1,
       z2: z + 0.02,
       ageMs: 0,
-      maxAgeMs: 900,
+      maxAgeMs: profile.skidMarkMaxAgeMs,
     });
     if (skids.length > MAX_SKID_MARKS) {
       skids.splice(0, skids.length - MAX_SKID_MARKS);
@@ -569,7 +622,8 @@ export function MatchView({
 
     if (prefersReducedMotionRef.current) return;
     const next = particlesRef.current;
-    for (let i = 0; i < 2; i += 1) {
+    const count = surfaceSettingsRef.current.surface === 'clay' ? 3 : 2;
+    for (let i = 0; i < count; i += 1) {
       next.push({
         x: x + dir * (0.08 + Math.random() * 0.1),
         y: 0.04,
@@ -580,7 +634,7 @@ export function MatchView({
         ageMs: 0,
         maxAgeMs: 210 + Math.random() * 90,
         size: 1.5 + Math.random() * 1.1,
-        color: i === 0 ? 'rgba(228,242,236,0.78)' : 'rgba(196,218,210,0.62)',
+        color: i === 0 ? profile.slideDustColors[0] : profile.slideDustColors[1],
       });
     }
     if (next.length > MAX_COURT_PARTICLES) {
@@ -591,6 +645,8 @@ export function MatchView({
   const guideModeRef = useRef<boolean>(initialGuideMode);
   const shownGuideTipsRef = useRef<Set<GuideTipId>>(new Set());
   const isOverlayPausedRef = useRef<boolean>(false);
+  const hoverStandsSurfaceRef = useRef<boolean>(false);
+  const hasTriedSurfaceToggleRef = useRef<boolean>(false);
 
   const timerDeadlineRef = useRef<number>(0);
   const timerStartRef = useRef<number>(0);
@@ -640,9 +696,51 @@ export function MatchView({
   }, [selectedRacquet]);
 
   useEffect(() => {
+    surfaceSettingsRef.current = surfaceSettings;
+  }, [surfaceSettings]);
+
+  const updateSurfaceSettings = useCallback(
+    (updater: (prev: CourtSurfaceSettings) => CourtSurfaceSettings) => {
+      setSurfaceSettings((prev) => {
+        const next = updater(prev);
+        surfaceSettingsRef.current = next;
+        saveCourtSurfaceSettings(next);
+        // Immediately reflect new standing depth when switching surfaces between points
+        if (next.surface !== prev.surface) {
+          const curPhase = phaseRef.current;
+          if (curPhase === 'POINT_CONFIRM' || curPhase === 'POINT_READY' || curPhase === 'POINT_OVER') {
+            if (scoreRef.current.server === 'ai') {
+              const plZ = getReturnZ(returnPositionRef.current, next.surface);
+              playerTargetPosRef.current = { x: playerTargetPosRef.current.x, z: plZ };
+              if (curPhase === 'POINT_CONFIRM') {
+                playerPosRef.current = { x: playerPosRef.current.x, z: plZ };
+                if (cameraModeRef.current === 'first_person') {
+                  cameraFocusRef.current = { x: playerPosRef.current.x, z: plZ };
+                }
+              }
+            } else {
+              const aiZ = rollAIReturnZ(serveAttemptRef.current, next.surface);
+              aiTargetPosRef.current = { x: aiTargetPosRef.current.x, z: aiZ };
+              if (curPhase === 'POINT_CONFIRM') {
+                aiPosRef.current = { x: aiPosRef.current.x, z: aiZ };
+              }
+            }
+          }
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  useEffect(() => {
     isOverlayPausedRef.current =
-      activeGuideTip !== null || showOpponentPicker || showShareModal || showNewcomerExitModal;
-  }, [activeGuideTip, showNewcomerExitModal, showOpponentPicker, showShareModal]);
+      activeGuideTip !== null ||
+      showOpponentPicker ||
+      showShareModal ||
+      showSurfaceModal ||
+      showNewcomerExitModal;
+  }, [activeGuideTip, showNewcomerExitModal, showOpponentPicker, showShareModal, showSurfaceModal]);
 
   useEffect(() => {
     if (phase === 'MATCH_OVER') {
@@ -664,19 +762,6 @@ export function MatchView({
     }
     onBack();
   }, [isNewcomer, onBack, onOpenHallOfRacquets, onOpenHallway]);
-
-  const handleToggleGuideMode = useCallback(() => {
-    setGuideMode((prev) => {
-      const next = !prev;
-      guideModeRef.current = next;
-      if (next) {
-        shownGuideTipsRef.current.clear();
-      } else {
-        setActiveGuideTip(null);
-      }
-      return next;
-    });
-  }, []);
 
   const handleAdvanceGuideTip = useCallback(() => {
     setActiveGuideTip((prev) => {
@@ -772,12 +857,13 @@ export function MatchView({
       let activeButtons: RecorderDecisionButton[] = [];
       let decisionTitle = '';
 
+      const activeSurface = surfaceSettingsRef.current.surface;
       if (curPhase === 'PLAYER_SERVE_CHOOSE') {
         decisionTitle = `Dictate Serve · ${serveAttemptRef.current === 1 ? '1st Serve' : '2nd Serve'}`;
         const zones = getSpatialServeZones(side, true);
         activeButtons = zones.map((zone) => {
           const info = getServeVisualDirection(zone, side, true);
-          const err = getShotErrorChance('serve', curTactic, zone);
+          const err = getShotErrorChance('serve', curTactic, zone, undefined, activeSurface);
           return {
             arrow: info.arrow,
             label: info.label,
@@ -801,7 +887,8 @@ export function MatchView({
             shotKind,
             curTactic,
             dir,
-            shotKind === 'return' ? returnPositionRef.current : undefined
+            shotKind === 'return' ? returnPositionRef.current : undefined,
+            activeSurface
           );
           return {
             arrow: info.arrow,
@@ -1066,16 +1153,18 @@ export function MatchView({
       tacticRef.current = computerSpeed;
       setTactic(computerSpeed);
 
+      const activeSurface = surfaceSettingsRef.current.surface;
+      const surfaceProfile = getSurfaceGameplayProfile(activeSurface);
       const rawStance =
         shotKind === 'volley'
           ? createPlayerVolleyStance(ballX, ballZ)
-          : rollPlayerDictationStance(ballX, ballZ, incomingDepth, incomingSpeed);
+          : rollPlayerDictationStance(ballX, ballZ, incomingDepth, incomingSpeed, activeSurface);
 
-      // Anchor stance smoothly to the arrived player & ball contact point so there is no post-popup lag
+      // Anchor stance smoothly to the arrived player & ball contact point (allow deep clay baseline stances)
       const anchoredZ =
         shotKind === 'volley'
           ? Math.max(-5.2, Math.min(-3.2, playerPosRef.current.z))
-          : Math.max(-13.4, Math.min(-4.6, playerPosRef.current.z));
+          : Math.max(-15.3, Math.min(-4.6, playerPosRef.current.z));
       const anchoredX = Math.max(
         -6.3,
         Math.min(
@@ -1099,9 +1188,13 @@ export function MatchView({
         z: stance.playerPosZ,
       };
       playerVelRef.current = { vx: 0, vz: 0 };
+      const strikeY =
+        shotKind === 'volley'
+          ? 1.32
+          : Math.max(0.76, Math.min(1.42, 1.04 + surfaceProfile.contactYOffset));
       ballPosRef.current = {
         x: stance.ballStrikeX,
-        y: shotKind === 'volley' ? 1.32 : 1.04,
+        y: strikeY,
         z: stance.playerPosZ + 0.35,
       };
 
@@ -1172,7 +1265,24 @@ export function MatchView({
             ? 'Tiebreak Complete — You Win'
             : `Tiebreak Complete — ${opponent.name} Wins`
         );
-        setPhaseSafe('MATCH_OVER');
+        // Sportsmanship: players walk up to the net and hug to congratulate each other in First-Person POV
+        ballPosRef.current = null;
+        ballTrailRef.current = [];
+        bounceMarkRef.current = null;
+        pendingPlayerServeRef.current = null;
+        playerPosRef.current = { x: 0, z: -1.65 };
+        playerTargetPosRef.current = { x: 0, z: -0.56 };
+        playerVelRef.current = { vx: 0, vz: 0 };
+        aiPosRef.current = { x: 0, z: 1.65 };
+        aiTargetPosRef.current = { x: 0, z: 0.56 };
+        aiVelRef.current = { vx: 0, vz: 0 };
+        if (cameraModeRef.current === 'first_person') {
+          cameraFocusRef.current = { x: 0, z: -1.65 };
+          cameraLookXRef.current = 0;
+          cameraLookYRef.current = 1.46;
+        }
+        sportsmanshipElapsedRef.current = 0;
+        setPhaseSafe('POST_MATCH_HUG');
       } else {
         setStatusHeadline(winner === 'player' ? 'Point won' : `Point to ${opponent.name}`);
         setPhaseSafe('POINT_OVER');
@@ -1207,14 +1317,25 @@ export function MatchView({
       rallyCountRef.current += 1;
       netExchangeCountRef.current += 1;
       lastShotWasPassingAttemptRef.current = false;
+      const activeSurface = surfaceSettingsRef.current.surface;
+      const surfaceOffset = getSurfaceGameplayProfile(activeSurface).stanceDepthOffset;
       const isPlayerPass = actor === 'player';
       const netDefenderX = isPlayerPass ? aiPosRef.current.x : playerPosRef.current.x;
-      const pass = generatePassingShotWinnerFlight(actor, fromPos, netDefenderX, preferredSideSign);
+      const pass = generatePassingShotWinnerFlight(
+        actor,
+        fromPos,
+        netDefenderX,
+        preferredSideSign,
+        activeSurface
+      );
       const passDesc = `${detailPrefix ? `${detailPrefix} · ` : ''}Passing Shot ${pass.openSideLabel} · ${pass.flight.speedMph} mph`;
 
       if (isPlayerPass) {
         playerSwingRef.current = 1;
-        playerTargetPosRef.current = { x: (Math.random() - 0.5) * 1.8, z: -11.4 };
+        playerTargetPosRef.current = {
+          x: (Math.random() - 0.5) * 1.8,
+          z: Math.max(-14.6, Math.min(-10.2, -11.4 - surfaceOffset)),
+        };
         // Freeze opponent at the net — passing shot went clean past them with no reach animation
         aiTargetPosRef.current = { x: aiPosRef.current.x, z: aiPosRef.current.z };
         aiVelRef.current = { vx: 0, vz: 0 };
@@ -1222,7 +1343,10 @@ export function MatchView({
         setStatusHeadline(`Clean passing shot past ${opponent.name} at the net!`);
       } else {
         aiSwingRef.current = 1;
-        aiTargetPosRef.current = { x: (Math.random() - 0.5) * 1.8, z: 11.4 };
+        aiTargetPosRef.current = {
+          x: (Math.random() - 0.5) * 1.8,
+          z: Math.min(14.6, Math.max(10.2, 11.4 + surfaceOffset)),
+        };
         // Freeze player at the net — passing shot went clean past them with no reach animation
         playerTargetPosRef.current = { x: playerPosRef.current.x, z: playerPosRef.current.z };
         playerVelRef.current = { vx: 0, vz: 0 };
@@ -1446,13 +1570,16 @@ export function MatchView({
         netExchangeCountRef.current += 1;
       }
 
+      const activeSurface = surfaceSettingsRef.current.surface;
+      const surfaceProfile = getSurfaceGameplayProfile(activeSurface);
       const auto = generateAutoPlayerShot(
         fromPos,
         aiPosRef.current.x,
         shotKind,
         activeReturnPos,
         preferredMoveId,
-        opponentAtNet
+        opponentAtNet,
+        activeSurface
       );
       const isMiddle = auto.outcome.direction === 'middle';
       const shotVisual = getShotVisualDirection(
@@ -1561,7 +1688,10 @@ export function MatchView({
         playerTargetPosRef.current = { x: netX, z: NET_Z_PLAYER };
       } else {
         const recoveryX = (Math.random() - 0.5) * 2.0;
-        const recoveryZ = -11.4 - Math.random() * 0.6;
+        const recoveryZ = Math.max(
+          -14.6,
+          Math.min(-10.1, -11.4 - surfaceProfile.stanceDepthOffset - Math.random() * 0.6)
+        );
         playerTargetPosRef.current = { x: recoveryX, z: recoveryZ };
       }
 
@@ -1578,14 +1708,15 @@ export function MatchView({
       bounceMarkRef.current = null;
       flightRef.current = activeFlight;
 
-      // Check if this groundstroke lands inside opponent's service box / near service line -> opponent comes up for volley
+      // Check if this groundstroke lands inside opponent's service box -> opponent approaches net (rarer on clay)
       const triggersOpponentApproach =
         !opponentAtNet &&
         !isVolley &&
         shotKind === 'groundstroke' &&
         !auto.outcome.isError &&
         !resolvedAsWinner &&
-        isShortServiceBoxApproachBall(activeFlight.bounce.z, false);
+        isShortServiceBoxApproachBall(activeFlight.bounce.z, false) &&
+        Math.random() < surfaceProfile.netApproachChance;
 
       if (triggersOpponentApproach) {
         aiApproachingNetRef.current = true;
@@ -1602,7 +1733,7 @@ export function MatchView({
             ? Math.max(6.4, aiPosRef.current.z - 3.6)
             : triggersOpponentApproach
               ? Math.min(7.2, Math.max(4.8, activeFlight.bounce.z + 0.95))
-              : Math.min(12.85, Math.max(6.1, activeFlight.end.z));
+              : Math.min(15.2, Math.max(6.1, activeFlight.end.z));
 
         aiTargetPosRef.current = {
           x: isDropVolleyWinner
@@ -1721,6 +1852,8 @@ export function MatchView({
         netExchangeCountRef.current += 1;
       }
 
+      const activeSurface = surfaceSettingsRef.current.surface;
+      const surfaceProfile = getSurfaceGameplayProfile(activeSurface);
       const generated = generateAIShot(
         opponent,
         aiFromPos,
@@ -1728,7 +1861,8 @@ export function MatchView({
         favorShortBall,
         fromNetVolley,
         preferredMoveId,
-        playerWaitingAtNet
+        playerWaitingAtNet,
+        activeSurface
       );
       const baseOutcomeDesc = `${depthLabel(generated.outcome.depth)} · ${speedLabel(generated.outcome.speedBucket)} · ${generated.outcome.speedMph} mph · ${generated.outcome.playType}`;
 
@@ -1803,10 +1937,10 @@ export function MatchView({
         !forceUserDictationOnReply &&
         !playerWaitingAtNet &&
         !fromNetVolley &&
-        rallyCountRef.current >= 5 &&
+        rallyCountRef.current >= surfaceProfile.longRallyAIWinnerMinShots &&
         aiHasDictation &&
         generated.outcome.speedBucket === 'fast' &&
-        Math.random() < 0.24;
+        Math.random() < surfaceProfile.longRallyAIWinnerChance;
 
       const isDecisiveAIWinner = isDirectAIVolleyWinner || isLongRallyAIWinner;
 
@@ -1837,16 +1971,18 @@ export function MatchView({
         }
       }
 
-      // Position AI post-contact smoothly (no teleport jump)
+      // Position AI post-contact smoothly (respects surface baseline depth)
       if (fromNetVolley || aiAtNetRef.current) {
         aiTargetPosRef.current = {
           x: Math.max(-2.1, Math.min(2.1, activeFlight.bounce.x * 0.35)),
           z: NET_Z_AI,
         };
       } else {
+        const aiHomeMin = Math.max(9.8, 10.8 + surfaceProfile.stanceDepthOffset);
+        const aiHomeMax = Math.min(14.8, 12.2 + surfaceProfile.stanceDepthOffset);
         aiTargetPosRef.current = {
           x: Math.max(-2.2, Math.min(2.2, activeFlight.start.x * 0.45)),
-          z: Math.min(12.2, Math.max(10.8, aiPosRef.current.z)),
+          z: Math.min(aiHomeMax, Math.max(aiHomeMin, aiPosRef.current.z)),
         };
       }
 
@@ -1863,13 +1999,14 @@ export function MatchView({
       ballTrailRef.current = [];
       bounceMarkRef.current = null;
 
-      // Check if opponent's groundstroke lands inside user's service box / near service line -> user approaches net!
+      // Check if opponent's groundstroke lands inside user's service box -> user approaches net (rarer on clay)
       const triggersPlayerApproach =
         !playerWaitingAtNet &&
         !fromNetVolley &&
         !generated.outcome.isError &&
         !isDecisiveAIWinner &&
-        isShortServiceBoxApproachBall(activeFlight.bounce.z, false);
+        isShortServiceBoxApproachBall(activeFlight.bounce.z, false) &&
+        Math.random() < surfaceProfile.netApproachChance;
 
       if (triggersPlayerApproach) {
         playerApproachingNetRef.current = true;
@@ -1906,7 +2043,7 @@ export function MatchView({
             ? Math.min(-6.4, playerPosRef.current.z + 3.6)
             : triggersPlayerApproach
               ? Math.max(-7.2, Math.min(-4.8, activeFlight.bounce.z - 0.95))
-              : Math.max(-12.85, Math.min(-6.1, activeFlight.end.z - 0.25));
+              : Math.max(-15.2, Math.min(-6.1, activeFlight.end.z - 0.25));
 
         playerTargetPosRef.current = {
           x: isDropVolleyWinner
@@ -2062,13 +2199,16 @@ export function MatchView({
   // Executes a serve for the player's side (either user-chosen or automated by computer)
   const firePlayerServe = useCallback(
     (zone: ServeZone, chosenTactic: TacticStyle, isAutoServe: boolean) => {
+      const activeSurface = surfaceSettingsRef.current.surface;
+      const surfaceProfile = getSurfaceGameplayProfile(activeSurface);
       const side = getCourtSideForScore(scoreRef.current);
       const aiReturnZ = aiPosRef.current.z;
       const { flight, outcome, playerStartX, aiGuessedZone } = generatePlayerServe(
         zone,
         chosenTactic,
         side,
-        aiReturnZ
+        aiReturnZ,
+        activeSurface
       );
       const serveVisual = getServeVisualDirection(zone, side, true);
       const isMiddle = zone === 'middle';
@@ -2077,18 +2217,26 @@ export function MatchView({
       const aiGuessedVisual = getServeVisualDirection(aiGuessedZone, side, true);
       const serveDesc = `${chosenTactic === 'fast' ? 'Fast' : 'Slow'} ${serveVisual.arrow} ${serveVisual.label} · ${outcome.speedMph} mph`;
 
-      // Occasional Serve & Volley rush after a valid serve
+      // Serve & Volley frequency scales strongly with surface (rare on clay, frequent on grass)
+      const svChance = Math.min(0.62, PLAYER_SERVE_VOLLEY_CHANCE * surfaceProfile.serveAndVolleyMult);
       const doServeAndVolley =
-        !outcome.isError && !outcome.isWinner && Math.random() < PLAYER_SERVE_VOLLEY_CHANCE;
+        !outcome.isError && !outcome.isWinner && Math.random() < svChance;
       if (doServeAndVolley) {
         playerAtNetRef.current = true;
         playerTargetPosRef.current = { x: playerStartX * 0.4, z: NET_Z_PLAYER };
         setReactionFeedback({ text: 'Serve & Volley — rushing the net!', tone: 'positive' });
-      } else if (isMiddleWrongFootedAce) {
-        setReactionFeedback({
-          text: `${opponent.name} guessed ${aiGuessedVisual.label} — wrong-footed by Middle serve`,
-          tone: 'positive',
-        });
+      } else {
+        // Recover to surface-appropriate baseline depth after serving
+        playerTargetPosRef.current = {
+          x: playerStartX * 0.45,
+          z: Math.max(-14.4, Math.min(-10.5, -11.55 - surfaceProfile.stanceDepthOffset * 0.7)),
+        };
+        if (isMiddleWrongFootedAce) {
+          setReactionFeedback({
+            text: `${opponent.name} guessed ${aiGuessedVisual.label} — wrong-footed by Middle serve`,
+            tone: 'positive',
+          });
+        }
       }
 
       setHoverServeZone(null);
@@ -2147,7 +2295,7 @@ export function MatchView({
             ballTrailRef.current = [];
             const plX = side === 'deuce' ? 1.05 : -1.05;
             const aiX = side === 'deuce' ? -RETURN_START_X_ABS : RETURN_START_X_ABS;
-            const nextAiZ = rollAIReturnZ(2);
+            const nextAiZ = rollAIReturnZ(2, surfaceSettingsRef.current.surface);
             playerTargetPosRef.current = { x: plX, z: -11.75 };
             aiTargetPosRef.current = { x: aiX, z: nextAiZ };
             soundEngine.playTick(true);
@@ -2184,9 +2332,15 @@ export function MatchView({
                 );
                 setPhaseSafe('PLAYER_SERVE_CHOOSE');
               } else {
-                // Pre-set auto 2nd serve from the move library
+                // Pre-set auto 2nd serve with realistic Trophy Position toss mechanics
                 const presetSecond = selectPresetPlayerAutoServe(2);
-                firePlayerServe(presetSecond.zone, presetSecond.tactic, true);
+                pendingPlayerServeRef.current = {
+                  zone: presetSecond.zone,
+                  tactic: presetSecond.tactic,
+                  isAuto: true,
+                };
+                playerTossElapsedRef.current = 0;
+                setPhaseSafe('PLAYER_SERVE_TOSS');
               }
             }, SECOND_SERVE_DELAY_MS);
             return;
@@ -2283,22 +2437,28 @@ export function MatchView({
       setHoverServeZone(null);
       setCountdownMs(0);
 
+      const activeSurface = surfaceSettingsRef.current.surface;
       if (currentScore.server === 'ai') {
         if (!isSecondServe) {
-          const presetDepth = getPresetReturnPosition(returnDepthCursorRef.current, 1);
+          const presetDepth = getPresetReturnPosition(returnDepthCursorRef.current, 1, activeSurface);
           returnDepthCursorRef.current += 1;
           returnPositionRef.current = presetDepth;
           setReturnPosition(presetDepth);
         }
         const aiX = side === 'deuce' ? -1.05 : 1.05;
         const plX = side === 'deuce' ? RETURN_START_X_ABS : -RETURN_START_X_ABS;
-        const plZ = getReturnZ(returnPositionRef.current);
+        const plZ = getReturnZ(returnPositionRef.current, activeSurface);
         aiPosRef.current = { x: aiX, z: 11.75 };
         aiTargetPosRef.current = { x: aiX, z: 11.75 };
         aiVelRef.current = { vx: 0, vz: 0 };
         playerPosRef.current = { x: plX, z: plZ };
         playerTargetPosRef.current = { x: plX, z: plZ };
         playerVelRef.current = { vx: 0, vz: 0 };
+        if (cameraModeRef.current === 'first_person') {
+          cameraFocusRef.current = { x: plX, z: plZ };
+          cameraLookXRef.current = 0;
+          cameraLookYRef.current = 0.72;
+        }
 
         // Computer always handles reacting to opponent serves automatically
         const attemptLabel = serveAttemptRef.current === 1 ? '1st Serve' : '2nd Serve';
@@ -2309,13 +2469,18 @@ export function MatchView({
       } else {
         const plX = side === 'deuce' ? 1.05 : -1.05;
         const aiX = side === 'deuce' ? -RETURN_START_X_ABS : RETURN_START_X_ABS;
-        const aiZ = rollAIReturnZ(1);
+        const aiZ = rollAIReturnZ(1, activeSurface);
         playerPosRef.current = { x: plX, z: -11.75 };
         playerTargetPosRef.current = { x: plX, z: -11.75 };
         playerVelRef.current = { vx: 0, vz: 0 };
         aiPosRef.current = { x: aiX, z: aiZ };
         aiTargetPosRef.current = { x: aiX, z: aiZ };
         aiVelRef.current = { vx: 0, vz: 0 };
+        if (cameraModeRef.current === 'first_person') {
+          cameraFocusRef.current = { x: plX, z: -11.75 };
+          cameraLookXRef.current = 0;
+          cameraLookYRef.current = 0.72;
+        }
 
         const triggerUserServe =
           pointsWithoutChoiceRef.current >= 1 || Math.random() < 0.42;
@@ -2338,14 +2503,52 @@ export function MatchView({
           setLastShotReadout('Dictate your serve');
           setPhaseSafe('PLAYER_SERVE_CHOOSE');
         } else {
-          // Execute a pre-set auto-serve for the user's character
+          // Execute a pre-set auto-serve with realistic Trophy Position toss mechanics
           const presetAutoServe = selectPresetPlayerAutoServe(1);
-          firePlayerServe(presetAutoServe.zone, presetAutoServe.tactic, true);
+          pendingPlayerServeRef.current = {
+            zone: presetAutoServe.zone,
+            tactic: presetAutoServe.tactic,
+            isAuto: true,
+          };
+          playerTossElapsedRef.current = 0;
+          setPhaseSafe('PLAYER_SERVE_TOSS');
         }
       }
     },
-    [clearSecondServeTimeout, firePlayerServe, markUserChoiceTriggered, opponent, setPhaseSafe]
+    [clearSecondServeTimeout, markUserChoiceTriggered, opponent, setPhaseSafe]
   );
+
+  // Pre-match sportsmanship scene: both players meet at the net and wish each other good luck (First-Person POV)
+  const beginPreMatchGreeting = useCallback(() => {
+    clearSecondServeTimeout();
+    flightRef.current = null;
+    ballPosRef.current = null;
+    ballTrailRef.current = [];
+    bounceMarkRef.current = null;
+    pendingServeRef.current = null;
+    pendingPlayerServeRef.current = null;
+    pendingPostFlightRef.current = null;
+    flightResolveMetaRef.current = null;
+    previewDirectionsRef.current = [];
+    dictationStanceRef.current = null;
+    setDictationStance(null);
+    setPointBanner(null);
+
+    playerPosRef.current = { x: 0, z: -1.18 };
+    playerTargetPosRef.current = { x: 0, z: -1.18 };
+    playerVelRef.current = { vx: 0, vz: 0 };
+    aiPosRef.current = { x: 0, z: 1.18 };
+    aiTargetPosRef.current = { x: 0, z: 1.18 };
+    aiVelRef.current = { vx: 0, vz: 0 };
+    if (cameraModeRef.current === 'first_person') {
+      cameraFocusRef.current = { x: 0, z: -1.18 };
+      cameraLookXRef.current = 0;
+      cameraLookYRef.current = 1.44;
+    }
+    sportsmanshipElapsedRef.current = 0;
+    setStatusHeadline(`Good luck vs ${opponent.name}`);
+    setPhaseSafe('PRE_MATCH_GREETING');
+  }, [clearSecondServeTimeout, opponent.name, setPhaseSafe]);
 
   // Prepares the initial match start screen (only shown at 0-0 start of match)
   const prepareMatchStartScreen = useCallback(() => {
@@ -2359,7 +2562,7 @@ export function MatchView({
     const side: CourtSide = getCourtSideForScore(currentScore);
     const aiX = side === 'deuce' ? -1.05 : 1.05;
     const plX = side === 'deuce' ? RETURN_START_X_ABS : -RETURN_START_X_ABS;
-    const plZ = getReturnZ(returnPositionRef.current);
+    const plZ = getReturnZ(returnPositionRef.current, surfaceSettingsRef.current.surface);
 
     flightRef.current = null;
     ballPosRef.current = null;
@@ -2418,14 +2621,15 @@ export function MatchView({
       netExchangeCountRef.current = 0;
       lastShotWasPassingAttemptRef.current = false;
 
+      const activeSurface = surfaceSettingsRef.current.surface;
       const side = getCourtSideForScore(scoreRef.current);
       const aiX = side === 'deuce' ? -1.05 : 1.05;
       const plX = side === 'deuce' ? RETURN_START_X_ABS : -RETURN_START_X_ABS;
-      const secondServeDepth = getPresetReturnPosition(returnDepthCursorRef.current, 2);
+      const secondServeDepth = getPresetReturnPosition(returnDepthCursorRef.current, 2, activeSurface);
       returnDepthCursorRef.current += 1;
       returnPositionRef.current = secondServeDepth;
       setReturnPosition(secondServeDepth);
-      const plZ = getReturnZ(secondServeDepth);
+      const plZ = getReturnZ(secondServeDepth, activeSurface);
       aiTargetPosRef.current = { x: aiX, z: 11.75 };
       playerTargetPosRef.current = { x: plX, z: plZ };
 
@@ -2460,9 +2664,9 @@ export function MatchView({
     prepareMatchStartScreen();
     if (autoStart && !autoStartedRef.current) {
       autoStartedRef.current = true;
-      beginActivePoint(false);
+      beginPreMatchGreeting();
     }
-  }, [autoStart, beginActivePoint, opponent, prepareMatchStartScreen]);
+  }, [autoStart, beginPreMatchGreeting, opponent, prepareMatchStartScreen]);
 
   const handleRestartMatch = useCallback(() => {
     const fresh = createInitialScore();
@@ -2515,12 +2719,20 @@ export function MatchView({
       );
       const pressedIdx = Math.max(0, orderedDirs.indexOf(direction));
       const pressedInfo = getShotVisualDirection(direction, strikeX, false, 'Right-handed');
+      const activeSurface = surfaceSettingsRef.current.surface;
+      const surfaceProfile = getSurfaceGameplayProfile(activeSurface);
       lastDecisionPressRef.current = {
         title: `Dictate ${currentShotKind === 'return' ? 'Return' : isVolley ? 'Volley' : 'Shot'}`,
         speed: activeTactic,
         buttons: orderedDirs.map((d) => {
           const dInfo = getShotVisualDirection(d, strikeX, false, 'Right-handed');
-          const dErr = getShotErrorChance(currentShotKind, activeTactic, d, activeReturnPos);
+          const dErr = getShotErrorChance(
+            currentShotKind,
+            activeTactic,
+            d,
+            activeReturnPos,
+            activeSurface
+          );
           return {
             arrow: dInfo.arrow,
             label: dInfo.label,
@@ -2552,7 +2764,8 @@ export function MatchView({
         steppedInReturnBonus || isShortPutaway || isVolley,
         currentShotKind,
         activeReturnPos,
-        opponentAtNet
+        opponentAtNet,
+        activeSurface
       );
 
       const isMiddle = direction === 'middle';
@@ -2693,7 +2906,10 @@ export function MatchView({
         };
       } else {
         const recoveryX = (Math.random() - 0.5) * 2.1;
-        const recoveryZ = -11.35 - Math.random() * 0.6;
+        const recoveryZ = Math.max(
+          -14.6,
+          Math.min(-10.1, -11.35 - surfaceProfile.stanceDepthOffset - Math.random() * 0.6)
+        );
         playerTargetPosRef.current = { x: recoveryX, z: recoveryZ };
       }
 
@@ -2721,14 +2937,15 @@ export function MatchView({
       bounceMarkRef.current = null;
       flightRef.current = activeFlight;
 
-      // If player's groundstroke lands inside opponent's service box / near service line -> opponent comes up to net
+      // If player's groundstroke lands inside opponent's service box -> opponent approaches net (rarer on clay)
       const triggersOpponentApproach =
         !opponentAtNet &&
         !isVolley &&
         currentShotKind === 'groundstroke' &&
         !outcome.isError &&
         !resolvedAsWinner &&
-        isShortServiceBoxApproachBall(activeFlight.bounce.z, false);
+        isShortServiceBoxApproachBall(activeFlight.bounce.z, false) &&
+        Math.random() < surfaceProfile.netApproachChance;
 
       if (triggersOpponentApproach) {
         aiApproachingNetRef.current = true;
@@ -2745,7 +2962,7 @@ export function MatchView({
             ? Math.max(6.4, aiPosRef.current.z - 3.6)
             : triggersOpponentApproach
               ? Math.min(7.2, Math.max(4.8, activeFlight.bounce.z + 0.95))
-              : Math.min(12.85, Math.max(6.1, activeFlight.end.z));
+              : Math.min(15.2, Math.max(6.1, activeFlight.end.z));
 
         aiTargetPosRef.current = {
           x: isDropVolleyWinner
@@ -2884,7 +3101,13 @@ export function MatchView({
         speed: chosenTactic,
         buttons: orderedZones.map((z) => {
           const zInfo = getServeVisualDirection(z, side, true);
-          const zErr = getShotErrorChance('serve', chosenTactic, z);
+          const zErr = getShotErrorChance(
+            'serve',
+            chosenTactic,
+            z,
+            undefined,
+            surfaceSettingsRef.current.surface
+          );
           return {
             arrow: zInfo.arrow,
             label: zInfo.label,
@@ -2897,9 +3120,16 @@ export function MatchView({
         pressedAtMs: performance.now(),
       };
 
-      firePlayerServe(chosenZone, chosenTactic, false);
+      setHoverServeZone(null);
+      pendingPlayerServeRef.current = {
+        zone: chosenZone,
+        tactic: chosenTactic,
+        isAuto: false,
+      };
+      playerTossElapsedRef.current = 0;
+      setPhaseSafe('PLAYER_SERVE_TOSS');
     },
-    [firePlayerServe]
+    [setPhaseSafe]
   );
 
   // Keyboard shortcuts
@@ -2922,6 +3152,13 @@ export function MatchView({
         return;
       }
 
+      if (showSurfaceModal) {
+        if (e.key === 'Escape') {
+          setShowSurfaceModal(false);
+        }
+        return;
+      }
+
       if (showOpponentPicker) {
         if (e.key === 'Escape') {
           setShowOpponentPicker(false);
@@ -2940,6 +3177,18 @@ export function MatchView({
       const currentPhase = phaseRef.current;
 
       if (currentPhase === 'POINT_CONFIRM') {
+        return;
+      }
+
+      if (currentPhase === 'PRE_MATCH_GREETING' && (key === ' ' || key === 'enter')) {
+        e.preventDefault();
+        beginActivePoint(false);
+        return;
+      }
+
+      if (currentPhase === 'POST_MATCH_HUG' && (key === ' ' || key === 'enter')) {
+        e.preventDefault();
+        setPhaseSafe('MATCH_OVER');
         return;
       }
 
@@ -2988,9 +3237,11 @@ export function MatchView({
     handleAdvanceGuideTip,
     handleDictateShot,
     handlePlayerServe,
+    setPhaseSafe,
     showNewcomerExitModal,
     showOpponentPicker,
     showShareModal,
+    showSurfaceModal,
   ]);
 
   // Master Native-VSync Game & Physics Loop (video capture throttled to 30fps for crash safety)
@@ -3008,6 +3259,9 @@ export function MatchView({
 
       let aiTossBall: Vec3 | null = null;
       let aiServeTossProgress = 0;
+      let playerTossBall: Vec3 | null = null;
+      let playerServeTossProgress = 0;
+      let sportsmanshipState: SportsmanshipState | null = null;
 
       if (isOverlayPausedRef.current) {
         // Freeze physics & shift active countdown deadlines forward so no decision time is lost while reading
@@ -3017,14 +3271,33 @@ export function MatchView({
         }
       } else {
         const isActiveSprint = curPhase === 'BALL_IN_FLIGHT';
+        const isSportsmanshipWalk = curPhase === 'POST_MATCH_HUG';
         const resolveMeta = flightResolveMetaRef.current;
         const activeFl = flightRef.current;
 
-        // Snappy, electric pro court speeds synchronized with faster ball pace
-        let aiMaxSpeedMps = isActiveSprint ? (aiAtNetRef.current ? 15.2 : 13.8) : 9.6;
-        let aiAccelMps2 = isActiveSprint ? (aiAtNetRef.current ? 82 : 70) : 48;
-        let playerMaxSpeedMps = isActiveSprint ? (playerAtNetRef.current ? 15.2 : 13.8) : 9.6;
-        let playerAccelMps2 = isActiveSprint ? (playerAtNetRef.current ? 82 : 70) : 48;
+        // Snappy, electric pro court speeds synchronized with faster ball pace (calm walk speed during post-match hug)
+        let aiMaxSpeedMps = isSportsmanshipWalk
+          ? 2.2
+          : isActiveSprint
+            ? aiAtNetRef.current
+              ? 15.2
+              : 13.8
+            : 9.6;
+        let aiAccelMps2 = isSportsmanshipWalk ? 10 : isActiveSprint ? (aiAtNetRef.current ? 82 : 70) : 48;
+        let playerMaxSpeedMps = isSportsmanshipWalk
+          ? 2.2
+          : isActiveSprint
+            ? playerAtNetRef.current
+              ? 15.2
+              : 13.8
+            : 9.6;
+        let playerAccelMps2 = isSportsmanshipWalk
+          ? 10
+          : isActiveSprint
+            ? playerAtNetRef.current
+              ? 82
+              : 70
+            : 48;
 
         if (curPhase === 'BALL_IN_FLIGHT' && activeFl) {
           const remainingSec = Math.max(0.05, (activeFl.durationMs - activeFl.elapsedMs) / 1000);
@@ -3207,7 +3480,10 @@ export function MatchView({
           playerSwingRef.current = Math.max(0, playerSwingRef.current - dt / 185);
         }
         if (aiServeJumpRef.current > 0) {
-          aiServeJumpRef.current = Math.max(0, aiServeJumpRef.current - dt / 260);
+          aiServeJumpRef.current = Math.max(0, aiServeJumpRef.current - dt / 320);
+        }
+        if (playerServeJumpRef.current > 0) {
+          playerServeJumpRef.current = Math.max(0, playerServeJumpRef.current - dt / 380);
         }
         if (playerSplitStepRef.current > 0) {
           playerSplitStepRef.current = Math.max(0, playerSplitStepRef.current - dt / 180);
@@ -3261,7 +3537,46 @@ export function MatchView({
           particlesRef.current = activeParticles;
         }
 
-        if (curPhase === 'POINT_READY') {
+        if (curPhase === 'PRE_MATCH_GREETING') {
+          sportsmanshipElapsedRef.current += dt;
+          const prog = Math.min(1, sportsmanshipElapsedRef.current / PRE_MATCH_GREETING_MS);
+          sportsmanshipState = { mode: 'greeting', progress: prog };
+          if (sportsmanshipElapsedRef.current >= PRE_MATCH_GREETING_MS) {
+            beginActivePoint(false);
+          }
+        } else if (curPhase === 'POST_MATCH_HUG') {
+          sportsmanshipElapsedRef.current += dt;
+          const prog = Math.min(1, sportsmanshipElapsedRef.current / POST_MATCH_HUG_MS);
+          sportsmanshipState = { mode: 'hug', progress: prog };
+          if (sportsmanshipElapsedRef.current >= POST_MATCH_HUG_MS) {
+            setPhaseSafe('MATCH_OVER');
+          }
+        } else if (curPhase === 'PLAYER_SERVE_TOSS' && pendingPlayerServeRef.current) {
+          playerTossElapsedRef.current += dt;
+          const u = Math.min(1, playerTossElapsedRef.current / PLAYER_SERVE_TOSS_DURATION_MS);
+          playerServeTossProgress = u;
+          // Realistic forward-leaning pro serve toss (~1.05m into the court so ball rises clearly in front of eyes)
+          const tossFlightU = Math.max(0, Math.min(1, (u - 0.1) / 0.9));
+          const startY = 1.48;
+          const contactY = 2.58;
+          const ballY =
+            u < 0.1
+              ? 1.18 + (u / 0.1) * (startY - 1.18)
+              : (1 - tossFlightU) * (1 - tossFlightU) * startY +
+                2 * (1 - tossFlightU) * tossFlightU * 3.58 +
+                tossFlightU * tossFlightU * contactY;
+          playerTossBall = {
+            x: playerPosRef.current.x - 0.16 * (1 - tossFlightU) + 0.08 * tossFlightU,
+            y: Math.min(3.12, ballY),
+            z: playerPosRef.current.z + 0.9 + 0.22 * tossFlightU,
+          };
+
+          if (playerTossElapsedRef.current >= PLAYER_SERVE_TOSS_DURATION_MS) {
+            const queued = pendingPlayerServeRef.current;
+            pendingPlayerServeRef.current = null;
+            firePlayerServe(queued.zone, queued.tactic, queued.isAuto);
+          }
+        } else if (curPhase === 'POINT_READY') {
           readyElapsedRef.current += dt;
           if (readyElapsedRef.current >= READY_DURATION_MS) {
             const preferredServeId =
@@ -3275,7 +3590,8 @@ export function MatchView({
               side,
               serveAttemptRef.current,
               effectiveReturnPos,
-              preferredServeId
+              preferredServeId,
+              surfaceSettingsRef.current.surface
             );
             pendingServeRef.current = {
               zone: generatedServe.zone,
@@ -3308,10 +3624,20 @@ export function MatchView({
                   : 0.14
                 : 0;
 
+          // Realistic high toss synced with Trophy Position (apex ~3.18m at u=0.64) dropping into overhead strike (2.62m)
+          const tossFlightU = Math.max(0, Math.min(1, (u - 0.12) / 0.88));
+          const startY = 1.44;
+          const contactY = 2.64;
+          const ballY =
+            u < 0.12
+              ? 1.12 + (u / 0.12) * (startY - 1.12)
+              : (1 - tossFlightU) * (1 - tossFlightU) * startY +
+                2 * (1 - tossFlightU) * tossFlightU * 3.72 +
+                tossFlightU * tossFlightU * contactY;
           aiTossBall = {
-            x: serve.aiStartX + cueOffset * u,
-            y: 1.55 + Math.sin(u * Math.PI * 0.72) * 1.45,
-            z: 11.75,
+            x: serve.aiStartX + cueOffset * tossFlightU,
+            y: Math.min(3.26, ballY),
+            z: 11.75 - 0.25 * tossFlightU,
           };
 
           if (aiTossElapsedRef.current >= TOSS_DURATION_MS) {
@@ -3369,7 +3695,8 @@ export function MatchView({
                 serve.outcome.speedBucket,
                 serve.outcome.speedMph,
                 serveAttemptRef.current,
-                activePos
+                activePos,
+                surfaceSettingsRef.current.surface
               );
               const isAutoAce = Math.random() < autoAceChance;
 
@@ -3377,7 +3704,7 @@ export function MatchView({
                 x: isAutoAce
                   ? playerPosRef.current.x + (serve.flight.end.x - playerPosRef.current.x) * 0.4
                   : Math.max(-6.3, Math.min(6.3, serve.flight.end.x)),
-                z: Math.max(-14.2, Math.min(-9.2, serve.flight.end.z - 0.2)),
+                z: Math.max(-15.5, Math.min(-9.2, serve.flight.end.z - 0.2)),
               };
               setLastShotReadout(
                 `${opponent.name} Serve${serve.isServeAndVolley ? ' & Volley' : ''} · ${serveDesc}`
@@ -3445,7 +3772,13 @@ export function MatchView({
 
           const strikeX = dictationStanceRef.current?.ballStrikeX ?? playerPosRef.current.x;
           const strikeZ = (dictationStanceRef.current?.playerPosZ ?? -11.35) + 0.35;
-          const baseY = dictationStanceRef.current?.stance === 'net_volley' ? 1.32 : 1.05;
+          const surfaceContactOffset = getSurfaceGameplayProfile(
+            surfaceSettingsRef.current.surface
+          ).contactYOffset;
+          const baseY =
+            dictationStanceRef.current?.stance === 'net_volley'
+              ? 1.32
+              : Math.max(0.76, Math.min(1.42, 1.05 + surfaceContactOffset));
           ballPosRef.current = {
             x: strikeX,
             y: baseY + Math.sin(now * 0.008) * 0.04,
@@ -3472,7 +3805,8 @@ export function MatchView({
             frac,
             bounceFrac,
             0.25,
-            Boolean(fl.noBounce)
+            Boolean(fl.noBounce),
+            fl.postBounceHeightMult ?? 1.0
           );
           ballPosRef.current = sampled.pos;
           if (prevFrac < 1) {
@@ -3498,8 +3832,15 @@ export function MatchView({
                 aiPosRef.current.z - aiTargetPosRef.current.z
               );
 
+              const surfaceOutOfReachBonus = getSurfaceGameplayProfile(
+                surfaceSettingsRef.current.surface
+              ).outOfReachDistBonus;
               if (meta.chaseElapsedMs === 0) {
-                if (!meta.isWinner && meta.canBeOutOfReachWinner && distToTarget > 2.2) {
+                if (
+                  !meta.isWinner &&
+                  meta.canBeOutOfReachWinner &&
+                  distToTarget > 2.2 + surfaceOutOfReachBonus
+                ) {
                   meta.aiCouldNotReach = true;
                 }
               }
@@ -3564,7 +3905,9 @@ export function MatchView({
                   if (callback) callback();
                 } else if (meta.chaseElapsedMs >= 280) {
                   const callback = pendingPostFlightRef.current;
-                  const stillFar = distToTarget > 1.35 && Boolean(meta.canBeOutOfReachWinner);
+                  const stillFar =
+                    distToTarget > 1.35 + surfaceOutOfReachBonus * 0.7 &&
+                    Boolean(meta.canBeOutOfReachWinner);
                   const detail = meta.outOfReachDetail ?? fl.label;
                   pendingPostFlightRef.current = null;
                   flightResolveMetaRef.current = null;
@@ -3589,9 +3932,16 @@ export function MatchView({
                 playerPosRef.current.x - playerTargetPosRef.current.x,
                 playerPosRef.current.z - playerTargetPosRef.current.z
               );
+              const surfaceOutOfReachBonus = getSurfaceGameplayProfile(
+                surfaceSettingsRef.current.surface
+              ).outOfReachDistBonus;
 
               if (meta.chaseElapsedMs === 0) {
-                if (!meta.isWinner && meta.canPlayerMissOutOfReach && distToTarget > 2.3) {
+                if (
+                  !meta.isWinner &&
+                  meta.canPlayerMissOutOfReach &&
+                  distToTarget > 2.3 + surfaceOutOfReachBonus
+                ) {
                   meta.playerCouldNotReach = true;
                 }
               }
@@ -3656,7 +4006,9 @@ export function MatchView({
                   if (callback) callback();
                 } else if (meta.chaseElapsedMs >= 280) {
                   const callback = pendingPostFlightRef.current;
-                  const stillFar = distToTarget > 1.45 && Boolean(meta.canPlayerMissOutOfReach);
+                  const stillFar =
+                    distToTarget > 1.45 + surfaceOutOfReachBonus * 0.7 &&
+                    Boolean(meta.canPlayerMissOutOfReach);
                   const detail = meta.outOfReachDetail ?? fl.label;
                   pendingPostFlightRef.current = null;
                   flightResolveMetaRef.current = null;
@@ -3713,7 +4065,34 @@ export function MatchView({
         let targetLookY = 0.72;
         let gazeSpeed = 4.2;
 
-        if (isStaticOverview) {
+        if (curPhase === 'PRE_MATCH_GREETING' || curPhase === 'POST_MATCH_HUG') {
+          // Warm, rock-steady eye-level First-Person framing right across the net
+          targetLookX = 0;
+          targetLookY = curPhase === 'POST_MATCH_HUG' ? 1.48 : 1.44;
+          gazeSpeed = 4.5;
+        } else if (curPhase === 'PLAYER_SERVE_TOSS' && playerTossBall) {
+          // Realistic server gaze: smoothly tilts head UP to track the rising ball toss into the sky,
+          // holds intently on the descending apex through Trophy Position & overhead contact (zero horizon roll)
+          const eyeZ = cameraFocusRef.current.z - 0.08;
+          const lookDz = Math.max(14.0, 11.8 - eyeZ);
+          const ballDz = Math.max(0.65, playerTossBall.z - eyeZ);
+          const ballDy = Math.max(0, playerTossBall.y - 1.75);
+          // Scale actual sightline gently (~55% pitch) so the ball stays centered-high while keeping court edge grounded
+          const projectedUpY = 1.75 + (ballDy / ballDz) * lookDz * 0.52;
+          targetLookX = Math.max(-1.6, Math.min(1.6, playerTossBall.x * 0.55));
+          targetLookY = Math.max(0.85, Math.min(12.2, projectedUpY));
+          gazeSpeed = 6.2;
+        } else if (isOutgoingBall && playerServeJumpRef.current > 0.02) {
+          // Authentic post-contact serve gaze: brief chin-up hold right at strike, then smooth descent back down to the court
+          const strikeFade = Math.max(0, Math.min(1, playerServeJumpRef.current));
+          const strikeCurve = strikeFade * strikeFade;
+          targetLookX = Math.max(
+            -2.1,
+            Math.min(2.1, activeBall ? activeBall.x * 0.28 + aiPosRef.current.x * 0.14 : 0)
+          );
+          targetLookY = 0.72 + strikeCurve * 7.4;
+          gazeSpeed = 7.4;
+        } else if (isStaticOverview) {
           targetLookX = aiPosRef.current.x * 0.14;
           targetLookY = 0.74;
           gazeSpeed = 3.6;
@@ -3725,7 +4104,7 @@ export function MatchView({
         } else if (curPhase === 'AI_SERVE_TOSS' && aiTossBall) {
           // Subtle upward glance toward serve toss without tilting horizon wildly
           targetLookX = Math.max(-1.8, Math.min(1.8, aiTossBall.x * 0.34));
-          targetLookY = Math.max(0.72, Math.min(1.02, 0.72 + (aiTossBall.y - 1.2) * 0.14));
+          targetLookY = Math.max(0.72, Math.min(1.06, 0.72 + (aiTossBall.y - 1.2) * 0.16));
           gazeSpeed = 4.2;
         } else if (isIncomingBall && activeBall) {
           // Smooth, comfortable focus shift toward the incoming ball (never whips sidelines out of view)
@@ -3742,11 +4121,11 @@ export function MatchView({
             Math.min(2.1, activeBall.x * 0.28 + aiPosRef.current.x * 0.14)
           );
           targetLookY = Math.max(0.66, Math.min(1.02, 0.72 + (activeBall.y - 1.0) * 0.1));
-          gazeSpeed = 4.4;
+          gazeSpeed = 5.4;
         } else {
           targetLookX = Math.max(-1.8, Math.min(1.8, aiPosRef.current.x * 0.22));
           targetLookY = 0.72;
-          gazeSpeed = 3.8;
+          gazeSpeed = 4.2;
         }
 
         const lookLerp = 1 - Math.exp((-gazeSpeed * dt) / 1000);
@@ -3806,13 +4185,14 @@ export function MatchView({
           : 0;
 
       // Build on-court interactive zone metadata and mark minimal-error option(s) with isSafest
+      const activeSurfaceForZones = surfaceSettingsRef.current.surface;
       let zoneLabels: CourtZoneLabelInfo[] | undefined;
       if (curPhase === 'PLAYER_SERVE_CHOOSE') {
         const curTactic = tacticRef.current;
         const zones = getSpatialServeZones(side, true);
         const rawZones = zones.map((zone, idx) => {
           const info = getServeVisualDirection(zone, side, true);
-          const err = getShotErrorChance('serve', curTactic, zone);
+          const err = getShotErrorChance('serve', curTactic, zone, undefined, activeSurfaceForZones);
           return {
             id: zone,
             label: info.label,
@@ -3843,7 +4223,8 @@ export function MatchView({
             shotKind,
             curTactic,
             dir,
-            shotKind === 'return' ? returnPositionRef.current : undefined
+            shotKind === 'return' ? returnPositionRef.current : undefined,
+            activeSurfaceForZones
           );
           return {
             id: dir,
@@ -3890,10 +4271,35 @@ export function MatchView({
             aiSwingProgress: aiSwingRef.current,
             playerSwingProgress: playerSwingRef.current,
             aiServeJump: aiServeJumpRef.current,
+            playerServeJump: playerServeJumpRef.current,
             playerSplitStep: playerSplitStepRef.current,
             aiSplitStep: aiSplitStepRef.current,
             aiTossBall,
             aiServeTossProgress,
+            playerTossBall,
+            playerServeTossProgress,
+            surfaceSettings: surfaceSettingsRef.current,
+            hoverStandsSurface: hoverStandsSurfaceRef.current,
+            sportsmanshipState,
+            boxGuideText:
+              (curPhase === 'PLAYER_SERVE_CHOOSE' || curPhase === 'PLAYER_DICTATE') &&
+              scoreRef.current.playerPoints + scoreRef.current.aiPoints < 5 &&
+              !isOverlayPausedRef.current
+                ? curPhase === 'PLAYER_SERVE_CHOOSE'
+                  ? 'Tap a highlighted box to aim your serve'
+                  : 'Tap a highlighted box to direct the ball'
+                : null,
+            surfaceGuideText:
+              !hasTriedSurfaceToggleRef.current &&
+              !isOverlayPausedRef.current &&
+              scoreRef.current.playerPoints + scoreRef.current.aiPoints >= 1 &&
+              scoreRef.current.playerPoints + scoreRef.current.aiPoints <= 4 &&
+              curPhase !== 'POINT_CONFIRM' &&
+              curPhase !== 'PRE_MATCH_GREETING' &&
+              curPhase !== 'POST_MATCH_HUG' &&
+              curPhase !== 'MATCH_OVER'
+                ? 'Try switching courts to change game dynamics'
+                : null,
             opponentId: opponent.id,
             animTimeMs: now,
             courtSide: side,
@@ -3925,39 +4331,6 @@ export function MatchView({
           lastRenderStateRef.current = renderState;
           renderCourtFrame(ctx, w, h, renderState);
 
-          // Anchor the Tap-the-Box guide popup directly above the actual highlighted court boxes
-          const guideEl = boxGuideRef.current;
-          if (guideEl) {
-            const ptsPlayed = scoreRef.current.playerPoints + scoreRef.current.aiPoints;
-            if (
-              (curPhase === 'PLAYER_SERVE_CHOOSE' || curPhase === 'PLAYER_DICTATE') &&
-              ptsPlayed < 5
-            ) {
-              const zones = computeInteractiveCourtZones(w, h, renderState);
-              if (zones.length > 0) {
-                let minX = Infinity;
-                let maxX = -Infinity;
-                let minY = Infinity;
-                for (const zone of zones) {
-                  for (const pt of zone.polygon) {
-                    if (pt.x < minX) minX = pt.x;
-                    if (pt.x > maxX) maxX = pt.x;
-                    if (pt.y < minY) minY = pt.y;
-                  }
-                }
-                if (Number.isFinite(minY) && Number.isFinite(minX) && Number.isFinite(maxX)) {
-                  const anchorX = Math.max(120, Math.min(w - 120, (minX + maxX) * 0.5));
-                  const anchorY = Math.max(92, minY - 10);
-                  guideEl.style.left = `${anchorX.toFixed(1)}px`;
-                  guideEl.style.top = `${anchorY.toFixed(1)}px`;
-                  guideEl.style.opacity = '1';
-                }
-              }
-            } else {
-              guideEl.style.opacity = '0';
-            }
-          }
-
           // Throttle gameplay video capture to 30fps so encoding stays light and crash-free on mobile
           if (
             recorderRef.current?.isRecording() &&
@@ -3976,9 +4349,11 @@ export function MatchView({
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
   }, [
+    beginActivePoint,
     buildRecorderHud,
     concludePoint,
     executeAutoPlayerShot,
+    firePlayerServe,
     handleDictateShot,
     handlePlayerServe,
     openDictationChoice,
@@ -3990,25 +4365,45 @@ export function MatchView({
     spawnSlideEffects,
   ]);
 
-  // Direct Canvas Pointer Interactions: Tap-to-React + Tap-on-Court Dictation + Tap-to-Continue
+  // Direct Canvas Pointer Interactions: Spectator-Stands Court Switcher + Tap-on-Court Dictation + Tap-to-Continue
   const handleCanvasPointerMove = useCallback(
     (e: ReactPointerEvent<HTMLCanvasElement>) => {
       if (e.pointerType === 'touch') return;
-      const curPhase = phaseRef.current;
-      if (
-        (curPhase !== 'PLAYER_SERVE_CHOOSE' && curPhase !== 'PLAYER_DICTATE') ||
-        isOverlayPausedRef.current
-      ) {
+      const canvas = canvasRef.current;
+      const renderState = lastRenderStateRef.current;
+      if (!canvas || !renderState || isOverlayPausedRef.current) {
+        hoverStandsSurfaceRef.current = false;
         if (canvasCursorPointer) setCanvasCursorPointer(false);
         return;
       }
 
-      const canvas = canvasRef.current;
-      const renderState = lastRenderStateRef.current;
-      if (!canvas || !renderState) return;
       const rect = canvas.getBoundingClientRect();
       const px = e.clientX - rect.left;
       const py = e.clientY - rect.top;
+
+      // 1. Check hover over the Court Surface switcher mounted in the spectator stands above the court
+      const overStandsSurface = hitTestStandsSurfaceBoard(px, py, rect.width, rect.height, renderState);
+      hoverStandsSurfaceRef.current = overStandsSurface;
+      if (overStandsSurface) {
+        if (hoverServeRef.current !== null) {
+          hoverServeRef.current = null;
+          setHoverServeZone(null);
+        }
+        if (hoverDirRef.current !== null) {
+          hoverDirRef.current = null;
+          setHoverDirection(null);
+        }
+        if (!canvasCursorPointer) setCanvasCursorPointer(true);
+        return;
+      }
+
+      // 2. Check hover over interactive highlighted court boxes during Serve / Dictation
+      const curPhase = phaseRef.current;
+      if (curPhase !== 'PLAYER_SERVE_CHOOSE' && curPhase !== 'PLAYER_DICTATE') {
+        if (canvasCursorPointer) setCanvasCursorPointer(false);
+        return;
+      }
+
       const zones = computeInteractiveCourtZones(rect.width, rect.height, renderState);
       const hit = hitTestInteractiveCourtZone(px, py, zones, rect.width);
 
@@ -4032,6 +4427,7 @@ export function MatchView({
   );
 
   const handleCanvasPointerLeave = useCallback(() => {
+    hoverStandsSurfaceRef.current = false;
     setCanvasCursorPointer(false);
     if (hoverServeRef.current !== null) {
       hoverServeRef.current = null;
@@ -4050,6 +4446,7 @@ export function MatchView({
         activeGuideTip !== null ||
         showOpponentPicker ||
         showShareModal ||
+        showSurfaceModal ||
         showNewcomerExitModal
       ) {
         return;
@@ -4062,26 +4459,50 @@ export function MatchView({
 
       const curPhase = phaseRef.current;
 
-      // 1. Direct tap on highlighted court sections during Serve / Shot Dictation
-      if (curPhase === 'PLAYER_SERVE_CHOOSE' || curPhase === 'PLAYER_DICTATE') {
-        const canvas = canvasRef.current;
-        const renderState = lastRenderStateRef.current;
-        if (!canvas || !renderState) return;
+      // Tap to skip sportsmanship greeting or post-match hug smoothly
+      if (curPhase === 'PRE_MATCH_GREETING') {
+        e.preventDefault();
+        beginActivePoint(false);
+        return;
+      }
+
+      if (curPhase === 'POST_MATCH_HUG') {
+        e.preventDefault();
+        setPhaseSafe('MATCH_OVER');
+        return;
+      }
+
+      // 1. Tap on the Court Surface switcher mounted in the spectator stands above the court
+      const canvas = canvasRef.current;
+      const renderState = lastRenderStateRef.current;
+      if (canvas && renderState) {
         const rect = canvas.getBoundingClientRect();
         const px = e.clientX - rect.left;
         const py = e.clientY - rect.top;
-        const zones = computeInteractiveCourtZones(rect.width, rect.height, renderState);
-        const hit = hitTestInteractiveCourtZone(px, py, zones, rect.width);
-        if (!hit) return;
-
-        e.preventDefault();
-        setCanvasCursorPointer(false);
-        if (hit.kind === 'serve') {
-          handlePlayerServe(hit.id as ServeZone);
-        } else {
-          handleDictateShot(hit.id as ShotDirection);
+        if (hitTestStandsSurfaceBoard(px, py, rect.width, rect.height, renderState)) {
+          e.preventDefault();
+          hoverStandsSurfaceRef.current = false;
+          hasTriedSurfaceToggleRef.current = true;
+          setShowCompactMenu(false);
+          setShowSurfaceModal(true);
+          return;
         }
-        return;
+
+        // 2. Direct tap on highlighted court sections during Serve / Shot Dictation
+        if (curPhase === 'PLAYER_SERVE_CHOOSE' || curPhase === 'PLAYER_DICTATE') {
+          const zones = computeInteractiveCourtZones(rect.width, rect.height, renderState);
+          const hit = hitTestInteractiveCourtZone(px, py, zones, rect.width);
+          if (!hit) return;
+
+          e.preventDefault();
+          setCanvasCursorPointer(false);
+          if (hit.kind === 'serve') {
+            handlePlayerServe(hit.id as ServeZone);
+          } else {
+            handleDictateShot(hit.id as ShotDirection);
+          }
+          return;
+        }
       }
 
       // 3. Tap anywhere on court to start next point cleanly
@@ -4095,10 +4516,12 @@ export function MatchView({
       beginActivePoint,
       handleDictateShot,
       handlePlayerServe,
+      setPhaseSafe,
       showCompactMenu,
       showNewcomerExitModal,
       showOpponentPicker,
       showShareModal,
+      showSurfaceModal,
     ]
   );
 
@@ -4114,14 +4537,10 @@ export function MatchView({
     countdownTotalMs > 0 ? Math.max(0, Math.min(1, countdownMs / countdownTotalMs)) : 0;
 
   const isCountdownPhase = phase === 'PLAYER_DICTATE' || phase === 'PLAYER_SERVE_CHOOSE';
-  const totalPointsPlayed = score.playerPoints + score.aiPoints;
-  const showBoxGuide =
-    isCountdownPhase &&
-    totalPointsPlayed < 5 &&
-    activeGuideTip === null &&
-    !showOpponentPicker &&
-    !showShareModal &&
-    !showNewcomerExitModal;
+
+  const activeSurfacePreset = COURT_SURFACE_PRESETS[surfaceSettings.surface];
+  const activeCourtColorHex = surfaceSettings.customCourtColor ?? activeSurfacePreset.courtColor;
+  const activeApronColorHex = surfaceSettings.customApronColor ?? activeSurfacePreset.apronColor;
 
   return (
     <div
@@ -4135,7 +4554,10 @@ export function MatchView({
         onPointerLeave={handleCanvasPointerLeave}
         onPointerDown={handleCanvasPointerDown}
         className={`absolute inset-0 w-full h-full block touch-none ${
-          canvasCursorPointer || phase === 'POINT_OVER'
+          canvasCursorPointer ||
+          phase === 'POINT_OVER' ||
+          phase === 'PRE_MATCH_GREETING' ||
+          phase === 'POST_MATCH_HUG'
             ? 'cursor-pointer'
             : 'cursor-default'
         }`}
@@ -4209,27 +4631,8 @@ export function MatchView({
           </span>
         </div>
 
-        {/* Right Compact Utility Bar (Desktop/Tablet inline icons; Mobile single overflow trigger) */}
+        {/* Right Compact Utility Bar (Streamlined: Camera, Opponents, Audio, Restart) */}
         <div className="pointer-events-auto relative flex items-center gap-0.5 sm:gap-1 bg-[#0D1412]/72 backdrop-blur-md border border-white/12 rounded-lg px-1.5 sm:px-2 py-1 shadow-lg shrink-0">
-          {isRecording && (
-            <button
-              type="button"
-              onClick={() => void handleStopRecording()}
-              aria-label="Stop recording and preview clip"
-              title="Stop recording & preview clip"
-              className="inline-flex items-center justify-center gap-1 min-h-[30px] px-1.5 text-[11px] font-mono font-semibold text-rose-400 hover:text-rose-300 transition-colors cursor-pointer rounded"
-            >
-              <span
-                className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0"
-                aria-hidden="true"
-              />
-              <span className="tabular-nums">
-                {Math.floor(recordingSeconds / 60)}:
-                {String(recordingSeconds % 60).padStart(2, '0')}
-              </span>
-            </button>
-          )}
-
           {/* Always-Accessible Compact Camera Toggle */}
           <button
             type="button"
@@ -4276,47 +4679,6 @@ export function MatchView({
               <Users className="w-3.5 h-3.5" />
               <span className="hidden lg:inline">Opponents</span>
             </button>
-            {onOpenHallOfRacquets && (
-              <button
-                type="button"
-                onClick={onOpenHallOfRacquets}
-                aria-label="Open Hall of Racquets"
-                title={selectedRacquet ? `Racquet: ${selectedRacquet.name}` : 'Hall of Racquets'}
-                className="inline-flex items-center justify-center gap-1 min-h-[30px] px-1.5 text-xs font-medium text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded"
-              >
-                <LayoutGrid className="w-3.5 h-3.5" />
-                <span className="hidden lg:inline">Racquets</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={handleToggleGuideMode}
-              aria-pressed={guideMode}
-              aria-label={guideMode ? 'Turn off interactive guide' : 'Turn on interactive guide'}
-              title={guideMode ? 'Guide On — pauses at key moments' : 'Learn the App Guide'}
-              className={`inline-flex items-center justify-center gap-1 min-h-[30px] px-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded ${
-                guideMode ? 'text-[#DCF218]' : 'text-white/65 hover:text-white'
-              }`}
-            >
-              <BookOpen className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">{guideMode ? 'Guide On' : 'Guide'}</span>
-            </button>
-            {!isRecording && (
-              <button
-                type="button"
-                onClick={() => {
-                  setShareFeedback(null);
-                  setRecordingError(null);
-                  setShowShareModal(true);
-                }}
-                aria-label="Share and record gameplay"
-                title="Record & share gameplay"
-                className="inline-flex items-center justify-center gap-1 min-h-[30px] px-1.5 text-xs font-medium text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded"
-              >
-                <Share2 className="w-3.5 h-3.5" />
-                <span className="hidden lg:inline">Share</span>
-              </button>
-            )}
             <button
               type="button"
               onClick={toggleMute}
@@ -4344,7 +4706,7 @@ export function MatchView({
             aria-expanded={showCompactMenu}
             aria-label="Match menu"
             className={`sm:hidden inline-flex items-center justify-center min-h-[30px] min-w-[30px] rounded transition-colors cursor-pointer ${
-              showCompactMenu || guideMode ? 'text-[#DCF218]' : 'text-white/80 hover:text-white'
+              showCompactMenu ? 'text-[#DCF218]' : 'text-white/80 hover:text-white'
             }`}
           >
             <MoreHorizontal className="w-4 h-4" />
@@ -4368,20 +4730,6 @@ export function MatchView({
                 <Users className="w-3.5 h-3.5 text-white/70" />
                 <span>Opponents</span>
               </button>
-              {onOpenHallOfRacquets && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setShowCompactMenu(false);
-                    onOpenHallOfRacquets();
-                  }}
-                  className="w-full px-3 py-2.5 text-left text-xs font-medium text-white/90 hover:bg-white/10 flex items-center gap-2.5 cursor-pointer"
-                >
-                  <LayoutGrid className="w-3.5 h-3.5 text-[#D8C284]" />
-                  <span>Hall of Racquets</span>
-                </button>
-              )}
               {onOpenHallway && (
                 <button
                   type="button"
@@ -4396,38 +4744,6 @@ export function MatchView({
                   <span>Hall of Champions</span>
                 </button>
               )}
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setShowCompactMenu(false);
-                  handleToggleGuideMode();
-                }}
-                className={`w-full px-3 py-2.5 text-left text-xs font-medium hover:bg-white/10 flex items-center gap-2.5 cursor-pointer ${
-                  guideMode ? 'text-[#DCF218]' : 'text-white/90'
-                }`}
-              >
-                <BookOpen className="w-3.5 h-3.5" />
-                <span>{guideMode ? 'Guide: On' : 'Guide: Off'}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setShowCompactMenu(false);
-                  if (isRecording) {
-                    void handleStopRecording();
-                  } else {
-                    setShareFeedback(null);
-                    setRecordingError(null);
-                    setShowShareModal(true);
-                  }
-                }}
-                className="w-full px-3 py-2.5 text-left text-xs font-medium text-white/90 hover:bg-white/10 flex items-center gap-2.5 cursor-pointer"
-              >
-                <Share2 className="w-3.5 h-3.5 text-white/70" />
-                <span>{isRecording ? 'Stop Recording' : 'Record & Share'}</span>
-              </button>
               <button
                 type="button"
                 role="menuitem"
@@ -4485,30 +4801,44 @@ export function MatchView({
         </div>
       )}
 
-      {/* Direct Above-Box Tap Guide Popup (First 5 Points Only) */}
-      {showBoxGuide && (
-        <div
-          ref={boxGuideRef}
-          aria-live="polite"
-          style={{ left: '50%', top: '42%', opacity: 0, transform: 'translate(-50%, -100%)' }}
-          className="pointer-events-none absolute z-20 transition-opacity duration-150"
-        >
-          <div className="relative bg-[#111916]/94 backdrop-blur-md border border-[#DCF218]/65 rounded-lg px-3.5 py-2 shadow-2xl whitespace-nowrap">
-            <p className="text-xs sm:text-[13px] font-semibold tracking-tight text-white">
-              {phase === 'PLAYER_SERVE_CHOOSE'
-                ? 'Tap a highlighted box to aim your serve'
-                : 'Tap a highlighted box to direct the ball'}
+      {/* Sportsmanship First-Person Net Greeting & Post-Match Congratulatory Hug Dialogue */}
+      {(phase === 'PRE_MATCH_GREETING' || phase === 'POST_MATCH_HUG') && (
+        <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-between py-16 sm:py-20 px-4">
+          <div className="max-w-xs sm:max-w-sm bg-[#101816]/88 backdrop-blur-md border border-white/18 rounded-xl px-4 py-2.5 shadow-2xl text-center">
+            <div className="text-[10px] font-mono uppercase tracking-[0.12em] text-[#DCF218]">
+              {opponent.name}
+            </div>
+            <p className="mt-0.5 text-xs sm:text-sm font-medium text-white">
+              {phase === 'PRE_MATCH_GREETING'
+                ? '“Good luck out there! Let’s have a great match.”'
+                : matchWinner === 'player'
+                  ? '“Great match! Congrats — you played awesome!”'
+                  : '“Great match! Well played out there!”'}
             </p>
-            <span
-              aria-hidden="true"
-              className="absolute left-1/2 -bottom-[6px] -translate-x-1/2 w-2.5 h-2.5 rotate-45 bg-[#111916] border-r border-b border-[#DCF218]/65"
-            />
+          </div>
+
+          <div className="flex flex-col items-center gap-2">
+            <div className="max-w-xs sm:max-w-sm bg-[#101816]/88 backdrop-blur-md border border-[#DCF218]/40 rounded-xl px-4 py-2 shadow-2xl text-center">
+              <div className="text-[10px] font-mono uppercase tracking-[0.12em] text-white/60">
+                You
+              </div>
+              <p className="mt-0.5 text-xs sm:text-sm font-medium text-white">
+                {phase === 'PRE_MATCH_GREETING'
+                  ? '“Good luck! Have fun!”'
+                  : matchWinner === 'player'
+                    ? '“Thanks! What a battle — great match!”'
+                    : '“Congrats! Great match!”'}
+              </p>
+            </div>
+            <span className="text-[11px] font-medium text-white/55">
+              Tap anywhere to continue
+            </span>
           </div>
         </div>
       )}
 
       {/* Minimal Floating Bottom Edge Action Only on Point Over */}
-      <footer className="pointer-events-none absolute bottom-0 inset-x-0 z-20 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] sm:pb-3 px-2.5 sm:px-4">
+      <footer className="pointer-events-none absolute bottom-0 inset-x-0 z-20 pb-[calc(0.65rem+env(safe-area-inset-bottom,0px))] sm:pb-4 px-2.5 sm:px-4">
         {phase === 'POINT_OVER' && pointBanner && (
           <div className="pointer-events-auto max-w-md mx-auto w-full bg-[#0D1412]/86 backdrop-blur-md border border-white/15 rounded-lg px-3.5 py-2 flex items-center justify-between gap-3 shadow-2xl">
             <div className="min-w-0 flex-1">
@@ -4585,7 +4915,7 @@ export function MatchView({
             <div className="mt-3.5 sm:mt-4 flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => beginActivePoint(false)}
+                onClick={beginPreMatchGreeting}
                 className="flex-1 min-h-[44px] px-4 py-2 text-sm font-semibold bg-[#DCF218] text-[#111715] hover:bg-[#cde312] rounded-md transition-colors whitespace-nowrap cursor-pointer"
               >
                 Start Game
@@ -5124,6 +5454,212 @@ export function MatchView({
                   </p>
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Court Surface & Custom Color Modal (Hard / Clay / Grass + Custom Court & Surround Colors) */}
+      {showSurfaceModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="surface-modal-title"
+          className="absolute inset-0 z-40 bg-[#0D1311]/72 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+          onClick={() => setShowSurfaceModal(false)}
+        >
+          <div
+            className="max-w-md w-full bg-[#131C19] border border-white/15 rounded-xl shadow-2xl overflow-hidden my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Palette className="w-4 h-4 text-[#DCF218]" />
+                <div>
+                  <h2 id="surface-modal-title" className="text-sm font-semibold text-white">
+                    Court Surface &amp; Colors
+                  </h2>
+                  <p className="text-[11px] text-white/55">
+                    Switch between Clay, Grass, Hard, or paint your own custom court.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSurfaceModal(false)}
+                aria-label="Close surface selector"
+                className="w-8 h-8 rounded-md flex items-center justify-center text-white/65 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-4">
+              {/* Surface Selector: Hard, Clay, Grass */}
+              <div>
+                <div className="text-[11px] font-mono uppercase tracking-[0.08em] text-white/55 mb-2">
+                  Surface
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['hard', 'clay', 'grass'] as CourtSurfaceType[]).map((surf) => {
+                    const preset = COURT_SURFACE_PRESETS[surf];
+                    const isActive = surfaceSettings.surface === surf;
+                    return (
+                      <button
+                        key={surf}
+                        type="button"
+                        onClick={() =>
+                          updateSurfaceSettings(() => ({
+                            surface: surf,
+                            customCourtColor: null,
+                            customApronColor: null,
+                          }))
+                        }
+                        className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                          isActive
+                            ? 'bg-[#DCF218]/14 border-[#DCF218] text-white'
+                            : 'bg-white/[0.03] border-white/12 text-white/75 hover:bg-white/[0.07]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span
+                            className="w-4 h-4 rounded-full border border-white/35 shrink-0"
+                            style={{ backgroundColor: preset.courtColor }}
+                            aria-hidden="true"
+                          />
+                          {isActive && <Check className="w-3.5 h-3.5 text-[#DCF218]" />}
+                        </div>
+                        <div className="mt-2 text-xs font-semibold text-white">{preset.label}</div>
+                        <div className="text-[10px] text-white/55 truncate">{preset.subtitle}</div>
+                        <div className="mt-1 text-[9.5px] leading-snug text-[#DCF218]/85">
+                          {preset.playTrait}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Inner Court Color Customization */}
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span className="text-[11px] font-mono uppercase tracking-[0.08em] text-white/55">
+                    Court Color
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-white/75 hover:text-white cursor-pointer">
+                    <span>Custom</span>
+                    <input
+                      type="color"
+                      value={activeCourtColorHex}
+                      onChange={(e) =>
+                        updateSurfaceSettings((prev) => ({
+                          ...prev,
+                          customCourtColor: e.target.value,
+                        }))
+                      }
+                      aria-label="Pick custom inner court color"
+                      className="w-6 h-6 rounded border border-white/25 bg-transparent cursor-pointer"
+                    />
+                  </label>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {COURT_COLOR_SWATCHES.map((sw) => {
+                    const selected = activeCourtColorHex.toLowerCase() === sw.hex.toLowerCase();
+                    return (
+                      <button
+                        key={sw.id}
+                        type="button"
+                        title={sw.label}
+                        aria-label={`Court color: ${sw.label}`}
+                        onClick={() =>
+                          updateSurfaceSettings((prev) => ({
+                            ...prev,
+                            customCourtColor: sw.hex,
+                          }))
+                        }
+                        className={`w-7 h-7 rounded-full border-2 transition-transform cursor-pointer ${
+                          selected
+                            ? 'border-[#DCF218] scale-110'
+                            : 'border-white/25 hover:scale-105'
+                        }`}
+                        style={{ backgroundColor: sw.hex }}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Outer Surround Color Customization */}
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span className="text-[11px] font-mono uppercase tracking-[0.08em] text-white/55">
+                    Outer Surround Color
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-white/75 hover:text-white cursor-pointer">
+                    <span>Custom</span>
+                    <input
+                      type="color"
+                      value={activeApronColorHex}
+                      onChange={(e) =>
+                        updateSurfaceSettings((prev) => ({
+                          ...prev,
+                          customApronColor: e.target.value,
+                        }))
+                      }
+                      aria-label="Pick custom outer surround color"
+                      className="w-6 h-6 rounded border border-white/25 bg-transparent cursor-pointer"
+                    />
+                  </label>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {APRON_COLOR_SWATCHES.map((sw) => {
+                    const selected = activeApronColorHex.toLowerCase() === sw.hex.toLowerCase();
+                    return (
+                      <button
+                        key={sw.id}
+                        type="button"
+                        title={sw.label}
+                        aria-label={`Outer surround color: ${sw.label}`}
+                        onClick={() =>
+                          updateSurfaceSettings((prev) => ({
+                            ...prev,
+                            customApronColor: sw.hex,
+                          }))
+                        }
+                        className={`w-7 h-7 rounded-full border-2 transition-transform cursor-pointer ${
+                          selected
+                            ? 'border-[#DCF218] scale-110'
+                            : 'border-white/25 hover:scale-105'
+                        }`}
+                        style={{ backgroundColor: sw.hex }}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="pt-1 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateSurfaceSettings((prev) => ({
+                      surface: prev.surface,
+                      customCourtColor: null,
+                      customApronColor: null,
+                    }))
+                  }
+                  className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-white/70 hover:text-white border border-white/15 hover:bg-white/10 rounded-md transition-colors cursor-pointer"
+                >
+                  Reset Colors
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSurfaceModal(false)}
+                  className="min-h-[38px] px-5 py-1.5 text-xs sm:text-sm font-semibold bg-[#DCF218] text-[#111715] hover:bg-[#cde312] rounded-md transition-colors cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
             </div>
           </div>
         </div>
