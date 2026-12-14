@@ -85,3 +85,37 @@
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+@keyframes guideArrowDash {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -20;
+  }
+}
+
+@keyframes guideArrowBob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2.5px);
+  }
+}
+
+.guide-arrow-dash {
+  animation: guideArrowDash 0.65s linear infinite;
+}
+
+.guide-arrow-bob {
+  animation: guideArrowBob 0.95s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .guide-arrow-dash,
+  .guide-arrow-bob {
+    animation: none;
+  }
+}

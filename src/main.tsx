@@ -73,6 +73,7 @@ function installIOSStandaloneLinkHandler() {
 }
 
 installIOSStandaloneLinkHandler();
+soundEngine.installUnlockListeners();
 
 if (!isAppLocked()) {
   ensureServiceWorkerRegistered();

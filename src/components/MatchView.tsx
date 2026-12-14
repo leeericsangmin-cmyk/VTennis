@@ -384,7 +384,6 @@ export function MatchView({
   const [score, setScore] = useState<MatchScore>(createInitialScore);
   const [phase, setPhase] = useState<MatchPhase>('POINT_CONFIRM');
   const [serveAttempt, setServeAttempt] = useState<1 | 2>(1);
-  const [tactic, setTactic] = useState<TacticStyle>('fast');
   const [returnPosition, setReturnPosition] = useState<ReturnPosition>('standard');
   const [dictateShotKind, setDictateShotKind] = useState<'return' | 'groundstroke' | 'volley'>('groundstroke');
   const [muted, setMuted] = useState(false);
@@ -405,6 +404,10 @@ export function MatchView({
   const [guideMode, setGuideMode] = useState<boolean>(initialGuideMode);
   const [activeGuideTip, setActiveGuideTip] = useState<GuideTipId | null>(null);
   const [canvasCursorPointer, setCanvasCursorPointer] = useState(false);
+  const [surfaceGuideDismissedAtPoint, setSurfaceGuideDismissedAtPoint] = useState<number | null>(
+    null
+  );
+  const [hasTriedOpponentPicker, setHasTriedOpponentPicker] = useState(false);
   const hasShownNewcomerExitRef = useRef(false);
   const hasFinishedFirstGameRef = useRef(false);
   const autoStartedRef = useRef(false);
@@ -440,7 +443,7 @@ export function MatchView({
   const phaseRef = useRef<MatchPhase>('POINT_CONFIRM');
   const serveAttemptRef = useRef<1 | 2>(1);
   const scoreRef = useRef<MatchScore>(score);
-  const tacticRef = useRef<TacticStyle>(tactic);
+  const tacticRef = useRef<TacticStyle>('fast');
   const returnPositionRef = useRef<ReturnPosition>(returnPosition);
   const dictateShotKindRef = useRef<'return' | 'groundstroke' | 'volley'>('groundstroke');
   const hoverDirRef = useRef<ShotDirection | null>(null);
@@ -1094,10 +1097,6 @@ export function MatchView({
   }, [score]);
 
   useEffect(() => {
-    tacticRef.current = tactic;
-  }, [tactic]);
-
-  useEffect(() => {
     returnPositionRef.current = returnPosition;
   }, [returnPosition]);
 
@@ -1151,7 +1150,6 @@ export function MatchView({
 
       const computerSpeed = rollComputerBallSpeed(shotKind, incomingSpeed);
       tacticRef.current = computerSpeed;
-      setTactic(computerSpeed);
 
       const activeSurface = surfaceSettingsRef.current.surface;
       const surfaceProfile = getSurfaceGameplayProfile(activeSurface);
@@ -2319,7 +2317,6 @@ export function MatchView({
               if (!isAutoServe) {
                 const computerSpeed = rollComputerBallSpeed('serve_2');
                 tacticRef.current = computerSpeed;
-                setTactic(computerSpeed);
                 const now = performance.now();
                 timerStartRef.current = now;
                 timerTotalRef.current = DECISION_WINDOW_MS;
@@ -2489,7 +2486,6 @@ export function MatchView({
           markUserChoiceTriggered();
           const computerSpeed = rollComputerBallSpeed('serve_1');
           tacticRef.current = computerSpeed;
-          setTactic(computerSpeed);
           const now = performance.now();
           timerStartRef.current = now;
           timerTotalRef.current = DECISION_WINDOW_MS;
@@ -2520,6 +2516,7 @@ export function MatchView({
 
   // Pre-match sportsmanship scene: both players meet at the net and wish each other good luck (First-Person POV)
   const beginPreMatchGreeting = useCallback(() => {
+    soundEngine.unlock();
     clearSecondServeTimeout();
     flightRef.current = null;
     ballPosRef.current = null;
@@ -4293,7 +4290,7 @@ export function MatchView({
               !hasTriedSurfaceToggleRef.current &&
               !isOverlayPausedRef.current &&
               scoreRef.current.playerPoints + scoreRef.current.aiPoints >= 1 &&
-              scoreRef.current.playerPoints + scoreRef.current.aiPoints <= 4 &&
+              scoreRef.current.playerPoints + scoreRef.current.aiPoints <= 3 &&
               curPhase !== 'POINT_CONFIRM' &&
               curPhase !== 'PRE_MATCH_GREETING' &&
               curPhase !== 'POST_MATCH_HUG' &&
@@ -4442,6 +4439,7 @@ export function MatchView({
   const handleCanvasPointerDown = useCallback(
     (e: ReactPointerEvent<HTMLCanvasElement>) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
+      soundEngine.unlock();
       if (
         activeGuideTip !== null ||
         showOpponentPicker ||
@@ -4482,7 +4480,12 @@ export function MatchView({
         if (hitTestStandsSurfaceBoard(px, py, rect.width, rect.height, renderState)) {
           e.preventDefault();
           hoverStandsSurfaceRef.current = false;
-          hasTriedSurfaceToggleRef.current = true;
+          if (!hasTriedSurfaceToggleRef.current) {
+            hasTriedSurfaceToggleRef.current = true;
+            setSurfaceGuideDismissedAtPoint(
+              scoreRef.current.playerPoints + scoreRef.current.aiPoints
+            );
+          }
           setShowCompactMenu(false);
           setShowSurfaceModal(true);
           return;
@@ -4537,6 +4540,29 @@ export function MatchView({
     countdownTotalMs > 0 ? Math.max(0, Math.min(1, countdownMs / countdownTotalMs)) : 0;
 
   const isCountdownPhase = phase === 'PLAYER_DICTATE' || phase === 'PLAYER_SERVE_CHOOSE';
+  const totalPoints = score.playerPoints + score.aiPoints;
+  const opponentGuideStartPoint =
+    surfaceGuideDismissedAtPoint !== null ? Math.min(4, surfaceGuideDismissedAtPoint + 1) : 4;
+  const showOpponentGuide =
+    !hasTriedOpponentPicker &&
+    activeGuideTip === null &&
+    !showOpponentPicker &&
+    !showShareModal &&
+    !showSurfaceModal &&
+    !showNewcomerExitModal &&
+    !showCompactMenu &&
+    totalPoints >= opponentGuideStartPoint &&
+    totalPoints < opponentGuideStartPoint + 3 &&
+    phase !== 'POINT_CONFIRM' &&
+    phase !== 'PRE_MATCH_GREETING' &&
+    phase !== 'POST_MATCH_HUG' &&
+    phase !== 'MATCH_OVER';
+
+  const openOpponentPicker = () => {
+    setHasTriedOpponentPicker(true);
+    setShowCompactMenu(false);
+    setShowOpponentPicker(true);
+  };
 
   const activeSurfacePreset = COURT_SURFACE_PRESETS[surfaceSettings.surface];
   const activeCourtColorHex = surfaceSettings.customCourtColor ?? activeSurfacePreset.courtColor;
@@ -4581,15 +4607,16 @@ export function MatchView({
 
           {/* Clean Tabular Tennis Tiebreak Scoreboard */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 font-mono text-[11px] sm:text-xs tabular-nums min-w-0">
-            <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
+            <div className="relative flex items-center gap-1 sm:gap-1.5 min-w-0">
               <button
                 type="button"
-                onClick={() => {
-                  setShowCompactMenu(false);
-                  setShowOpponentPicker(true);
-                }}
+                onClick={openOpponentPicker}
                 title="Change opponent"
-                className="text-white/80 hover:text-[#DCF218] transition-colors whitespace-nowrap truncate max-w-[74px] sm:max-w-[125px] cursor-pointer"
+                className={`transition-colors whitespace-nowrap truncate max-w-[74px] sm:max-w-[125px] cursor-pointer rounded px-1 -mx-1 py-0.5 ${
+                  showOpponentGuide
+                    ? 'text-[#DCF218] ring-1 ring-[#DCF218]/85 bg-[#DCF218]/12'
+                    : 'text-white/80 hover:text-[#DCF218]'
+                }`}
               >
                 {score.server === 'ai' && (
                   <span className="text-[#DCF218] mr-1" aria-label="Serving">
@@ -4598,6 +4625,49 @@ export function MatchView({
                 )}
                 {opponent.name}
               </button>
+
+              {/* In-Game Pointer Callout Right Below Opponent's Name (appears after Court Surface guide finishes) */}
+              {showOpponentGuide && (
+                <div className="pointer-events-auto absolute top-full left-0 mt-1.5 z-30 flex flex-col items-start">
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 18 18"
+                    aria-hidden="true"
+                    className="ml-5 -mb-0.5 overflow-visible guide-arrow-bob"
+                  >
+                    <line
+                      x1="9"
+                      y1="17"
+                      x2="9"
+                      y2="5"
+                      stroke="rgba(6, 12, 10, 0.65)"
+                      strokeWidth="4.8"
+                      strokeLinecap="round"
+                    />
+                    <line
+                      x1="9"
+                      y1="17"
+                      x2="9"
+                      y2="5"
+                      stroke="#DCF218"
+                      strokeWidth="2.4"
+                      strokeDasharray="6 4"
+                      strokeLinecap="round"
+                      className="guide-arrow-dash"
+                    />
+                    <polygon points="9,0.5 3.5,8.5 14.5,8.5" fill="#DCF218" />
+                  </svg>
+                  <button
+                    type="button"
+                    onClick={openOpponentPicker}
+                    className="min-h-[40px] px-3 sm:px-3.5 py-2 rounded-[9px] bg-[#0D1512]/94 border-[1.6px] border-[#DCF218]/90 text-[12px] sm:text-[13px] font-sans font-semibold text-white whitespace-nowrap shadow-[0_4px_16px_rgba(5,11,9,0.65)] hover:bg-[#14221D] transition-colors cursor-pointer"
+                  >
+                    Tap here to change opponent
+                  </button>
+                </div>
+              )}
+
               <span className="text-[#DCF218] font-semibold w-5 text-right">
                 {formattedPts.ai}
               </span>
@@ -4671,7 +4741,7 @@ export function MatchView({
           <div className="hidden sm:flex items-center gap-0.5">
             <button
               type="button"
-              onClick={() => setShowOpponentPicker(true)}
+              onClick={openOpponentPicker}
               aria-label="Select opponent"
               title="Select opponent"
               className="inline-flex items-center justify-center gap-1 min-h-[30px] px-1.5 text-xs font-medium text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded"
@@ -4721,10 +4791,7 @@ export function MatchView({
               <button
                 type="button"
                 role="menuitem"
-                onClick={() => {
-                  setShowCompactMenu(false);
-                  setShowOpponentPicker(true);
-                }}
+                onClick={openOpponentPicker}
                 className="w-full px-3 py-2.5 text-left text-xs font-medium text-white/90 hover:bg-white/10 flex items-center gap-2.5 cursor-pointer"
               >
                 <Users className="w-3.5 h-3.5 text-white/70" />
@@ -4780,15 +4847,14 @@ export function MatchView({
 
       {/* Minimal Visual Countdown Bar During Court-Zone Selection (Zero Text/Stats Clutter) */}
       {isCountdownPhase && (
-        <div className="pointer-events-none absolute top-[calc(env(safe-area-inset-top,0px)+3.2rem)] sm:top-[calc(env(safe-area-inset-top,0px)+3.35rem)] inset-x-4 z-20 flex justify-center">
-          <div className="w-full max-w-[260px] flex items-center gap-2 bg-[#0D1412]/72 backdrop-blur-md border border-white/12 rounded-md px-2.5 py-1 shadow-lg">
-            <span
-              className={`font-mono text-[10px] font-semibold uppercase tracking-[0.06em] shrink-0 ${
-                tactic === 'fast' ? 'text-[#DCF218]' : 'text-white/80'
-              }`}
-            >
-              {tactic === 'fast' ? 'Fast' : 'Slow'}
-            </span>
+        <div
+          className={`pointer-events-none absolute inset-x-4 z-20 flex justify-center ${
+            showOpponentGuide
+              ? 'top-[calc(env(safe-area-inset-top,0px)+6.75rem)] md:top-[calc(env(safe-area-inset-top,0px)+3.35rem)]'
+              : 'top-[calc(env(safe-area-inset-top,0px)+3.2rem)] sm:top-[calc(env(safe-area-inset-top,0px)+3.35rem)]'
+          }`}
+        >
+          <div className="w-full max-w-[260px] flex items-center bg-[#0D1412]/72 backdrop-blur-md border border-white/12 rounded-md px-2.5 py-1.5 shadow-lg">
             <div className="h-[3px] flex-1 bg-white/15 overflow-hidden rounded-xs">
               <div
                 className="h-full origin-left bg-[#DCF218]"
@@ -4922,7 +4988,7 @@ export function MatchView({
               </button>
               <button
                 type="button"
-                onClick={() => setShowOpponentPicker(true)}
+                onClick={openOpponentPicker}
                 className="min-h-[44px] px-3 py-2 text-xs sm:text-sm font-medium text-white/90 border border-white/20 hover:bg-white/10 rounded-md transition-colors whitespace-nowrap cursor-pointer"
               >
                 Opponent
@@ -5016,7 +5082,7 @@ export function MatchView({
               </button>
               <button
                 type="button"
-                onClick={() => setShowOpponentPicker(true)}
+                onClick={openOpponentPicker}
                 className="min-h-[44px] px-3 sm:px-4 py-2 text-xs sm:text-sm font-medium text-white/85 border border-white/20 hover:bg-white/10 rounded-md transition-colors whitespace-nowrap cursor-pointer"
               >
                 Opponent
