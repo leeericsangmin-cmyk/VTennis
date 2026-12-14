@@ -81,6 +81,7 @@ export function RacquetHallView({
   const [inspectedRacquet, setInspectedRacquet] = useState<HallRacquet | null>(null);
   const [showCustomizeModal, setShowCustomizeModal] = useState(false);
   const [showNewcomerBanner, setShowNewcomerBanner] = useState(isNewcomerOnboarding);
+  const [showIntroReminder, setShowIntroReminder] = useState(true);
   const [isHoveringShowcase, setIsHoveringShowcase] = useState(false);
 
   // Social Media Selfie Studio state (pure text-free racquet showcase + plinth photo)
@@ -185,12 +186,19 @@ export function RacquetHallView({
         }
         return;
       }
-      if (showDirectory || inspectedRacquet || showSelfieModal || showCustomizeModal) {
+      if (
+        showDirectory ||
+        inspectedRacquet ||
+        showSelfieModal ||
+        showCustomizeModal ||
+        showIntroReminder
+      ) {
         if (e.key === 'Escape') {
           setShowDirectory(false);
           setInspectedRacquet(null);
           setShowSelfieModal(false);
           setShowCustomizeModal(false);
+          setShowIntroReminder(false);
         }
         return;
       }
@@ -204,7 +212,15 @@ export function RacquetHallView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [goToIndex, inspectedRacquet, showCustomizeModal, showDirectory, showSelfieModal, skipIntro]);
+  }, [
+    goToIndex,
+    inspectedRacquet,
+    showCustomizeModal,
+    showDirectory,
+    showIntroReminder,
+    showSelfieModal,
+    skipIntro,
+  ]);
 
   // Regenerate text-free social media photo whenever dimension changes
   useEffect(() => {
@@ -292,7 +308,14 @@ export function RacquetHallView({
       skipIntro();
       return;
     }
-    if (showDirectory || inspectedRacquet || showSelfieModal || showCustomizeModal) return;
+    if (
+      showDirectory ||
+      inspectedRacquet ||
+      showSelfieModal ||
+      showCustomizeModal ||
+      showIntroReminder
+    )
+      return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     isScrubbingRef.current = true;
     dragStartRef.current = {
@@ -624,7 +647,7 @@ export function RacquetHallView({
       </header>
 
       {/* Newcomer Onboarding Notice: Pick & Customize Your Racquet Before Play */}
-      {!introActive && isNewcomerOnboarding && showNewcomerBanner && (
+      {!introActive && !showIntroReminder && isNewcomerOnboarding && showNewcomerBanner && (
         <div className="pointer-events-none absolute top-[calc(3.4rem+env(safe-area-inset-top,0px))] inset-x-0 z-20 px-2.5 sm:px-4">
           <div className="pointer-events-auto max-w-lg mx-auto bg-[#131C19]/92 backdrop-blur-md border border-[#DCF218]/35 rounded-xl px-3.5 py-2.5 shadow-xl flex items-start justify-between gap-3">
             <div className="min-w-0 text-left">
@@ -643,6 +666,57 @@ export function RacquetHallView({
             >
               <X className="w-3.5 h-3.5" />
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Post-Intro Reminder Popup: Select, Personalize & Play with Your Racquet */}
+      {!introActive && showIntroReminder && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="racquet-intro-reminder-title"
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/58 backdrop-blur-[2px] p-4"
+          onClick={() => setShowIntroReminder(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-xl bg-[#131C19]/96 border border-[#DCF218]/40 text-[#F4F6F4] p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Palette className="w-4 h-4 text-[#DCF218] shrink-0" aria-hidden="true" />
+                <h2
+                  id="racquet-intro-reminder-title"
+                  className="text-base font-semibold tracking-tight text-white"
+                >
+                  Select &amp; Personalize Your Racquet
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowIntroReminder(false)}
+                aria-label="Close reminder"
+                className="p-2 -m-1.5 text-white/60 hover:text-white transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="mt-3 text-sm text-white/80 leading-relaxed">
+              Browse the Hall of Racquets to pick any frame, personalize its colors, and use it in
+              your matches.
+            </p>
+
+            <div className="mt-4">
+              <button
+                type="button"
+                onClick={() => setShowIntroReminder(false)}
+                className="w-full min-h-[44px] px-4 py-2.5 rounded-lg bg-[#DCF218] hover:bg-[#cde312] text-[#111715] text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Got It
+              </button>
+            </div>
           </div>
         </div>
       )}
