@@ -549,16 +549,16 @@ export function RacquetHallView({
 
       {/* Top Minimal Architectural Gallery Header */}
       <header
-        className={`pointer-events-none absolute top-0 inset-x-0 z-20 pt-safe px-2.5 sm:px-4 py-2 flex items-center justify-between gap-2 transition-opacity duration-500 ${
+        className={`pointer-events-none absolute top-0 inset-x-0 z-20 pt-safe px-2 sm:px-4 py-2 flex items-center justify-between gap-1.5 sm:gap-2 transition-opacity duration-500 ${
           introActive ? 'opacity-0 invisible' : 'opacity-100 visible'
         }`}
       >
-        <div className="pointer-events-auto flex items-center gap-2 sm:gap-3 bg-[#0D1412]/78 backdrop-blur-md border border-white/12 rounded-lg px-2.5 sm:px-3.5 py-1.5 shadow-lg min-w-0">
+        <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-3 bg-[#0D1412]/78 backdrop-blur-md border border-white/12 rounded-lg px-2 sm:px-3.5 py-1.5 shadow-lg min-w-0">
           <button
             type="button"
             onClick={onBack}
             aria-label="Back to Home"
-            className="inline-flex items-center justify-center gap-1 min-h-[32px] min-w-[32px] sm:min-w-0 text-xs font-medium text-white/80 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center justify-center gap-1 min-h-[32px] min-w-[28px] sm:min-w-0 text-xs font-medium text-white/80 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
             <span className="hidden sm:inline">Home</span>
@@ -572,15 +572,16 @@ export function RacquetHallView({
         </div>
 
         {/* Right Actions: Champions Hall + Directory + Play */}
-        <div className="pointer-events-auto flex items-center gap-1.5 bg-[#0D1412]/78 backdrop-blur-md border border-white/12 rounded-lg p-1 shadow-lg shrink-0">
+        <div className="pointer-events-auto flex items-center gap-1 sm:gap-1.5 bg-[#0D1412]/78 backdrop-blur-md border border-white/12 rounded-lg p-1 shadow-lg shrink-0">
           <button
             type="button"
             onClick={onOpenHallOfChampions}
             aria-label="Open Hall of Champions"
-            className="min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-md text-white/85 hover:text-white hover:bg-white/10 text-xs font-medium transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            className="min-h-[36px] px-2 sm:px-3 py-1.5 rounded-md text-white/90 hover:text-white hover:bg-white/10 text-xs font-medium transition-colors inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Compass className="w-3.5 h-3.5 text-[#D8C284] shrink-0" />
-            <span>Champions</span>
+            <span className="hidden md:inline">Hall of Champions</span>
+            <span className="md:hidden">Champions</span>
           </button>
 
           <button
@@ -590,27 +591,34 @@ export function RacquetHallView({
               setShowDirectory(true);
             }}
             aria-label="Find a racquet in the Hall of Racquets"
-            className="min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-md text-white/85 hover:text-white hover:bg-white/10 text-xs font-medium transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            className="min-h-[36px] px-2 sm:px-3 py-1.5 rounded-md text-white/85 hover:text-white hover:bg-white/10 text-xs font-medium transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <Search className="w-3.5 h-3.5" />
+            <Search className="w-3.5 h-3.5 shrink-0" />
             <span className="hidden sm:inline">Browse</span>
           </button>
 
           <button
             type="button"
             onClick={() => onPlayWithRacquet(activeRacquet)}
-            className={`min-h-[36px] px-3 sm:px-3.5 py-1.5 rounded-md text-xs sm:text-[13px] font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+            className={`min-h-[36px] px-2.5 sm:px-3.5 py-1.5 rounded-md text-xs sm:text-[13px] font-semibold transition-colors inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
               isNewcomerOnboarding
                 ? 'bg-[#DCF218] hover:bg-[#cde312] text-[#111715]'
                 : 'bg-[#1E4D3B] hover:bg-[#25604A] text-white'
             }`}
           >
             <Play
-              className={`w-3.5 h-3.5 fill-current ${
+              className={`w-3.5 h-3.5 fill-current shrink-0 ${
                 isNewcomerOnboarding ? 'text-[#111715]' : 'text-[#DCF218]'
               }`}
             />
-            <span>{isNewcomerOnboarding ? 'Start Game' : 'Play'}</span>
+            {isNewcomerOnboarding ? (
+              <>
+                <span className="hidden sm:inline">Start Game</span>
+                <span className="sm:hidden">Start</span>
+              </>
+            ) : (
+              <span>Play</span>
+            )}
           </button>
         </div>
       </header>
