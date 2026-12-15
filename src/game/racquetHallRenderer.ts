@@ -174,8 +174,19 @@ function drawRacquetShowcaseAlcove(
 
   ctx.restore();
 
-  // Brushed-brass nameplate at bottom of showcase frame (omitted in pure text-free selfies)
+  // Brushed-brass nameplate at bottom & subtle Vintage/New museum label at top (omitted in pure text-free selfies)
   if (showPlaqueName) {
+    // Clean, unboxed museum era classification tucked along top interior margin
+    const eraLabel = racquet.category === 'new' ? 'NEW' : 'VINTAGE';
+    const eraFontSize = Math.max(9, Math.min(11, Math.round(bezelPad * 1.15)));
+    ctx.save();
+    ctx.font = `600 ${eraFontSize}px "Plus Jakarta Sans", -apple-system, sans-serif`;
+    ctx.fillStyle = racquet.category === 'new' ? '#DCF218' : '#D8C284';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(eraLabel, centerX, innerY + Math.max(12, innerH * 0.055));
+    ctx.restore();
+
     const plaqueH = Math.max(18, bezelPad * 2.15);
     const fontSize = Math.max(10, Math.min(13, Math.round(plaqueH * 0.54)));
     ctx.font = `600 ${fontSize}px "Plus Jakarta Sans", -apple-system, sans-serif`;

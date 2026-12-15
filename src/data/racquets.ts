@@ -1,10 +1,21 @@
 import type { ChampionSurface, CreativeRacketGeometry, CreativeRacketSpec } from './champions';
 
+export type RacquetCategory = 'vintage' | 'new';
+
+export interface RacquetBrandInfo {
+  brand: string;
+  websiteUrl: string;
+  instagramUrl?: string;
+  instagramHandle?: string;
+}
+
 export interface HallRacquet {
   id: string;
   index: number;
   name: string;
   era: string;
+  category: RacquetCategory;
+  brandInfo: RacquetBrandInfo | null;
   surface: ChampionSurface;
   description: string; // Concise 2-sentence highlight of what this iconic racquet was known for
   spec: CreativeRacketSpec;
@@ -12,6 +23,114 @@ export interface HallRacquet {
 }
 
 export const SELECTED_RACKET_STORAGE_KEY = 'vtennis_selected_racket_v1';
+
+/**
+ * Well-known tennis racquet brands active today, with verified official websites
+ * and social media links so players can explore current products and lineups.
+ * Historical or discontinued racquet makers are intentionally excluded.
+ */
+const ACTIVE_RACQUET_BRANDS: Readonly<Record<string, RacquetBrandInfo>> = {
+  Wilson: {
+    brand: 'Wilson Tennis',
+    websiteUrl: 'https://www.wilson.com/en-us/tennis',
+    instagramUrl: 'https://www.instagram.com/wilsontennis/',
+    instagramHandle: '@wilsontennis',
+  },
+  Babolat: {
+    brand: 'Babolat',
+    websiteUrl: 'https://www.babolat.com/',
+    instagramUrl: 'https://www.instagram.com/babolat/',
+    instagramHandle: '@babolat',
+  },
+  Head: {
+    brand: 'HEAD Tennis',
+    websiteUrl: 'https://www.head.com/',
+    instagramUrl: 'https://www.instagram.com/head_tennis/',
+    instagramHandle: '@head_tennis',
+  },
+  Yonex: {
+    brand: 'Yonex Tennis',
+    websiteUrl: 'https://www.yonex.com/tennis',
+    instagramUrl: 'https://www.instagram.com/yonex_tennis/',
+    instagramHandle: '@yonex_tennis',
+  },
+  Tecnifibre: {
+    brand: 'Tecnifibre',
+    websiteUrl: 'https://www.tecnifibre.com/',
+    instagramUrl: 'https://www.instagram.com/tecnifibre/',
+    instagramHandle: '@tecnifibre',
+  },
+  Dunlop: {
+    brand: 'Dunlop Tennis',
+    websiteUrl: 'https://us.dunlopsports.com/dunlop-tennis',
+    instagramUrl: 'https://www.instagram.com/dunloptennis/',
+    instagramHandle: '@dunloptennis',
+  },
+  Prince: {
+    brand: 'Prince Tennis',
+    websiteUrl: 'https://www.princetennis.com/',
+    instagramUrl: 'https://www.instagram.com/princetennis/',
+    instagramHandle: '@princetennis',
+  },
+  Volkl: {
+    brand: 'Völkl Tennis',
+    websiteUrl: 'https://www.volkltennis.com/',
+    instagramUrl: 'https://www.instagram.com/volkltennis/',
+    instagramHandle: '@volkltennis',
+  },
+  Solinco: {
+    brand: 'Solinco',
+    websiteUrl: 'https://solinco.com/',
+    instagramUrl: 'https://www.instagram.com/solincotennis/',
+    instagramHandle: '@solincotennis',
+  },
+  Diadem: {
+    brand: 'Diadem Sports',
+    websiteUrl: 'https://diademsports.com/',
+    instagramUrl: 'https://www.instagram.com/diademsports/',
+    instagramHandle: '@diademsports',
+  },
+  Donnay: {
+    brand: 'Donnay Tennis',
+    websiteUrl: 'https://www.donnaytennis.com/',
+  },
+  Slazenger: {
+    brand: 'Slazenger',
+    websiteUrl: 'https://www.slazenger.com/',
+    instagramUrl: 'https://www.instagram.com/slazenger/',
+    instagramHandle: '@slazenger',
+  },
+  Snauwaert: {
+    brand: 'Snauwaert',
+    websiteUrl: 'https://www.snauwaert.com/',
+  },
+  Lacoste: {
+    brand: 'Lacoste',
+    websiteUrl: 'https://www.lacoste.com/',
+    instagramUrl: 'https://www.instagram.com/lacoste/',
+    instagramHandle: '@lacoste',
+  },
+};
+
+function resolveRacquetBrandInfo(name: string): RacquetBrandInfo | null {
+  const firstWord = name.split(' ')[0];
+  return ACTIVE_RACQUET_BRANDS[firstWord] ?? null;
+}
+
+const VINTAGE_OVERRIDE_IDS = new Set<string>([
+  'wilson-pro-staff-rf97',
+  'wilson-blade-sw104',
+  'yonex-vcore-pro-97',
+  'babolat-pure-drive-tour',
+]);
+
+function classifyRacquetCategory(id: string, era: string): RacquetCategory {
+  if (VINTAGE_OVERRIDE_IDS.has(id)) return 'vintage';
+  if (/(1950s|1960s|1970s|1980s|1990s|2000s|2010s|Wood Heritage|Wood Classic|Wood Legend)/i.test(era)) {
+    return 'vintage';
+  }
+  return 'new';
+}
 
 type RacquetSeed = [
   id: string,
@@ -29,11 +148,181 @@ type RacquetSeed = [
 ];
 
 /**
- * Hall of Racquets — 100 iconic tennis racquets displayed by their real names,
+ * Hall of Racquets — 112 iconic vintage & recent popular tennis racquets displayed by their real names,
  * rendered with creative, logo-free original frame geometries inspired by each frame's colors.
  */
 const RACQUET_SEEDS: readonly RacquetSeed[] = [
-  // 1–20: Original 20 flagship iconic frames (IDs preserved for saved selections)
+  // Recent Popular Releases (2025–2026 Tour & Retail Favorites)
+  [
+    'yonex-ezone-98-2025',
+    'Yonex EZONE 98 (8th Gen)',
+    '2025 New Release',
+    'hard_blue',
+    'Eighth-generation Blast Blue isometric favorite engineered for plush shock dampening and snappy pace. Widely praised for its generous sweet spot and effortless modern power.',
+    'tri_spoke',
+    '#1565C0',
+    '#0E1A30',
+    '#4DD9F0',
+    '#F4F7FA',
+    'rgba(224, 248, 255, 0.6)',
+    '#60A5FA',
+  ],
+  [
+    'babolat-pure-aero-2026',
+    'Babolat Pure Aero (2026)',
+    '2026 New Release',
+    'clay_sunlit',
+    'Latest aerodynamic spin flagship tuned with flax-fiber dampening for cleaner touch and heavier kick. Built for aggressive baseliners chasing towering topspin without losing control.',
+    'split_wing',
+    '#DDF01C',
+    '#14181B',
+    '#F26419',
+    '#F5F7F4',
+    'rgba(28, 30, 34, 0.64)',
+    '#FDE047',
+  ],
+  [
+    'head-speed-mp-2026',
+    'Head Speed MP (2026)',
+    '2026 New Release',
+    'hard_blue',
+    'Updated Auxetic all-court bestseller balancing silky ball pocketing with crisp, fast-swinging versatility. One of today’s most popular tournament frames across every surface.',
+    'hex_twin_spar',
+    '#F3F6F9',
+    '#161A20',
+    '#C4A862',
+    '#F5F7FA',
+    'rgba(235, 242, 248, 0.6)',
+    '#CBD5E1',
+  ],
+  [
+    'wilson-blade-98-v10',
+    'Wilson Blade 98 v10',
+    '2026 New Release',
+    'grass',
+    'Tenth-generation emerald-carbon players benchmark prized for connected dwell time and surgical accuracy. Favored by advanced attackers who supply their own pace.',
+    'tri_spoke',
+    '#165A48',
+    '#121716',
+    '#C4EB2C',
+    '#181D1C',
+    'rgba(222, 246, 230, 0.58)',
+    '#86EFAC',
+  ],
+  [
+    'babolat-pure-drive-2025',
+    'Babolat Pure Drive (11th Gen)',
+    '2025 New Release',
+    'hard_blue',
+    'Eleventh-generation metallic-cobalt power icon delivering explosive serves and effortless baseline depth. Refined vibration filtering brings a smoother feel to its signature punch.',
+    'aero_facet',
+    '#1B5CC8',
+    '#121926',
+    '#74D8F8',
+    '#F4F7FA',
+    'rgba(230, 244, 255, 0.6)',
+    '#60A5FA',
+  ],
+  [
+    'wilson-clash-100-v3',
+    'Wilson Clash 100 v3',
+    '2025 New Release',
+    'hard_teal',
+    'Third-generation graphite-black comfort revolution engineered to flex deeply while staying rock-steady. A top choice for arm-friendly play, easy spin, and lively defense.',
+    'wave_throat',
+    '#181B1F',
+    '#D9363E',
+    '#C4CCD4',
+    '#181C1E',
+    'rgba(236, 240, 244, 0.58)',
+    '#F87171',
+  ],
+  [
+    'head-speed-legend-2025',
+    'Head Speed Pro Legend',
+    '2025 New Release',
+    'hard_night',
+    'Gloss-obsidian tribute edition pairing stealth carbon cosmetics with Auxetic 2.0 tour stability. Designed for relentless precision and calm redirection against heavy pace.',
+    'hex_twin_spar',
+    '#14171B',
+    '#2C323A',
+    '#D8BA68',
+    '#161A1E',
+    'rgba(236, 240, 244, 0.58)',
+    '#E8C77B',
+  ],
+  [
+    'yonex-ezone-100-2025',
+    'Yonex EZONE 100 (8th Gen)',
+    '2025 New Release',
+    'hard_blue',
+    'Worldwide bestselling all-around tweener refreshed for softer impact feel and rapid swing speed. Renowned for its massive forgiving sweet spot and crisp open-stance winners.',
+    'tri_spoke',
+    '#1752A8',
+    '#10192A',
+    '#4CE0F0',
+    '#F4F7FA',
+    'rgba(228, 246, 255, 0.6)',
+    '#6CE3F2',
+  ],
+  [
+    'head-gravity-tour-2025',
+    'Head Gravity Tour (2025)',
+    '2025 New Release',
+    'hard_night',
+    'Updated 98-sq-in teardrop control stick delivering a plush sweet spot and whippy 16x19 spin. Built for modern aggressive all-courters seeking directional confidence.',
+    'wave_throat',
+    '#161B22',
+    '#24BFC0',
+    '#F05264',
+    '#181C20',
+    'rgba(232, 246, 246, 0.58)',
+    '#5EEAD4',
+  ],
+  [
+    'tecnifibre-t-fight-305s',
+    'Tecnifibre T-Fight 305S',
+    '2025 New Release',
+    'hard_blue',
+    'Redesigned crisp-white French tour frame tuned for faster head acceleration and razor-flat strikes. Combines foam-filled stability with sharp counterpunching precision.',
+    'chamfer_box',
+    '#EEF2F6',
+    '#1A2432',
+    '#20B89A',
+    '#F4F6F8',
+    'rgba(234, 244, 246, 0.58)',
+    '#9AE6D8',
+  ],
+  [
+    'solinco-whiteout-305-v2',
+    'Solinco Whiteout 305 V2',
+    '2025 New Release',
+    'hard_night',
+    'Second-generation foam-core dark-horse control frame crafted with 40T carbon fiber for crisp feedback. Celebrated by modern players for surgical plow-through and understated style.',
+    'chamfer_box',
+    '#F0F2F4',
+    '#1C2026',
+    '#94A3B8',
+    '#F4F6F8',
+    'rgba(220, 242, 24, 0.62)',
+    '#E2E8F0',
+  ],
+  [
+    'diadem-nova-v3',
+    'Diadem Nova v3',
+    '2025 New Release',
+    'hard_teal',
+    'Foam-injected electric-teal power frame engineered to blend booming pace with muted, arm-friendly comfort. Popular among modern baseline hitters craving pop without harsh vibration.',
+    'aero_facet',
+    '#1296A8',
+    '#141C24',
+    '#DCF218',
+    '#181E22',
+    'rgba(224, 248, 250, 0.6)',
+    '#67E8F9',
+  ],
+
+  // Original 20 flagship iconic frames (IDs preserved for saved selections)
   [
     'donnay-borg-pro',
     'Donnay Borg Pro',
@@ -1464,6 +1753,8 @@ export const HALL_RACQUETS: readonly HallRacquet[] = RACQUET_SEEDS.map(
     index,
     name,
     era,
+    category: classifyRacquetCategory(id, era),
+    brandInfo: resolveRacquetBrandInfo(name),
     surface,
     description,
     spec: {

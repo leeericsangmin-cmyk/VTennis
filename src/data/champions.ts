@@ -1,4 +1,7 @@
 import { CHAMPION_BIOS } from './championBios';
+import { CHAMPION_SOCIALS, type ChampionSocialLink } from './championSocials';
+
+export type { ChampionSocialLink };
 
 export type ChampionSurface =
   | 'grass'
@@ -105,6 +108,7 @@ export interface HallwayChampion {
   racket: CreativeRacketSpec;
   gearItems: TableGearItem[];
   ballTint: string;
+  socials: readonly ChampionSocialLink[];
 }
 
 type EraCode = 'classic' | 'golden' | 'nineties' | 'modern';
@@ -803,5 +807,6 @@ export const HALLWAY_CHAMPIONS: HallwayChampion[] = INTERLEAVED_CHAMPION_SEEDS.m
     racket: RACKET_THEMES[racketTheme] ?? RACKET_THEMES.tuxedo_pearl,
     gearItems: buildGearItems(name, gender, era, surface),
     ballTint: era === 'classic' ? '#F0F1EC' : '#DCF218',
+    socials: CHAMPION_SOCIALS[name] ?? [],
   };
 });

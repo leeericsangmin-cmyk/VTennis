@@ -14,6 +14,8 @@ import {
   ChevronRight,
   Compass,
   Download,
+  ExternalLink,
+  Globe,
   Palette,
   Play,
   RotateCcw,
@@ -30,6 +32,7 @@ import {
   RACQUET_STRING_SWATCHES,
   type ColorSwatchOption,
   type HallRacquet,
+  type RacquetCategory,
   type RacquetCustomization,
 } from '../data/racquets';
 import { prepareHDCanvas } from '../game/courtRenderer';
@@ -78,6 +81,7 @@ export function RacquetHallView({
   const [isShutterFlashing, setIsShutterFlashing] = useState(false);
   const [showDirectory, setShowDirectory] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | RacquetCategory>('all');
   const [inspectedRacquet, setInspectedRacquet] = useState<HallRacquet | null>(null);
   const [showCustomizeModal, setShowCustomizeModal] = useState(false);
   const [showNewcomerBanner, setShowNewcomerBanner] = useState(isNewcomerOnboarding);
@@ -152,16 +156,31 @@ export function RacquetHallView({
     [selfieFormat]
   );
 
+  const racquetCounts = useMemo(() => {
+    let newCount = 0;
+    let vintageCount = 0;
+    for (const r of HALL_RACQUETS) {
+      if (r.category === 'new') newCount += 1;
+      else vintageCount += 1;
+    }
+    return { all: HALL_RACQUETS.length, new: newCount, vintage: vintageCount };
+  }, []);
+
   const filteredRacquets = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return HALL_RACQUETS;
-    return HALL_RACQUETS.filter(
-      (r) =>
+    return HALL_RACQUETS.filter((r) => {
+      if (categoryFilter !== 'all' && r.category !== categoryFilter) return false;
+      if (!q) return true;
+      const categoryLabel = r.category === 'new' ? 'new' : 'vintage';
+      return (
         r.name.toLowerCase().includes(q) ||
         r.era.toLowerCase().includes(q) ||
+        categoryLabel.includes(q) ||
+        (r.brandInfo?.brand.toLowerCase().includes(q) ?? false) ||
         r.description.toLowerCase().includes(q)
-    );
-  }, [searchQuery]);
+      );
+    });
+  }, [categoryFilter, searchQuery]);
 
   const goToIndex = useCallback(
     (nextIdx: number, instantJump = false) => {
@@ -729,16 +748,26 @@ export function RacquetHallView({
       >
         <div className="pointer-events-auto max-w-2xl mx-auto bg-[#0D1412]/84 backdrop-blur-md border border-white/12 rounded-xl px-3 sm:px-4 py-2.5 sm:py-3 shadow-2xl">
           <div className="flex items-center justify-between gap-2 mb-1">
-            <div className="min-w-0 flex items-center gap-2">
+            <div className="min-w-0 flex items-center gap-1.5 sm:gap-2">
               <span className="text-sm sm:text-[15px] font-semibold tracking-tight text-white truncate">
                 {activeRacquet.name}
               </span>
+              <span className="text-white/30 shrink-0" aria-hidden="true">
+                ·
+              </span>
+              <span
+                className={`text-xs font-medium whitespace-nowrap shrink-0 ${
+                  activeRacquet.category === 'new' ? 'text-[#DCF218]' : 'text-[#D8C284]'
+                }`}
+              >
+                {activeRacquet.category === 'new' ? 'New' : 'Vintage'}
+              </span>
               {isCurrentEquipped && (
                 <>
-                  <span className="text-white/30" aria-hidden="true">
+                  <span className="text-white/30 shrink-0" aria-hidden="true">
                     ·
                   </span>
-                  <span className="text-xs font-medium text-[#DCF218] whitespace-nowrap">
+                  <span className="text-xs font-medium text-[#DCF218] whitespace-nowrap shrink-0">
                     Selected
                   </span>
                 </>
@@ -757,14 +786,45 @@ export function RacquetHallView({
             </button>
           </div>
 
-          <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="mb-2 flex items-center justify-between gap-2 flex-wrap">
             <button
               type="button"
               onClick={() => setInspectedRacquet(activeRacquet)}
               className="text-[11px] sm:text-xs text-[#D8C284] hover:text-[#F5E4AE] transition-colors text-left cursor-pointer"
             >
-              Click the racquet to learn what it was known for
+              Tap racquet for details &amp; era
             </button>
+
+            {activeRacquet.brandInfo && (
+              <div className="flex items-center gap-2.5 text-[11px] sm:text-xs shrink-0">
+                <a
+                  href={activeRacquet.brandInfo.websiteUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-white/80 hover:text-[#DCF218] transition-colors whitespace-nowrap"
+                >
+                  <Globe className="w-3 h-3 shrink-0" />
+                  <span>{activeRacquet.brandInfo.brand}</span>
+                  <ExternalLink className="w-2.5 h-2.5 opacity-70 shrink-0" />
+                </a>
+                {activeRacquet.brandInfo.instagramUrl && (
+                  <>
+                    <span className="text-white/25" aria-hidden="true">
+                      ·
+                    </span>
+                    <a
+                      href={activeRacquet.brandInfo.instagramUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-white/80 hover:text-[#DCF218] transition-colors whitespace-nowrap"
+                    >
+                      <span>Instagram</span>
+                      <ExternalLink className="w-2.5 h-2.5 opacity-70 shrink-0" />
+                    </a>
+                  </>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Interactive Walk Slide Control + Select Racquet Button */}
@@ -867,8 +927,20 @@ export function RacquetHallView({
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <div className="text-[11px] font-mono text-[#D8C284]">
-                  {inspectedResolved.era}
+                <div className="flex items-center gap-1.5 text-[11px] font-mono">
+                  <span
+                    className={
+                      inspectedResolved.category === 'new'
+                        ? 'text-[#DCF218] font-semibold'
+                        : 'text-[#D8C284] font-semibold'
+                    }
+                  >
+                    {inspectedResolved.category === 'new' ? 'New' : 'Vintage'}
+                  </span>
+                  <span className="text-white/35" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="text-white/70 truncate">{inspectedResolved.era}</span>
                 </div>
                 <h2
                   id="racquet-story-title"
@@ -924,6 +996,49 @@ export function RacquetHallView({
             <p className="mt-3 text-sm text-white/85 leading-relaxed">
               {inspectedResolved.description}
             </p>
+
+            {/* Official Brand Website & Social Media (Active Racquet Brands Only) */}
+            <div className="mt-3.5 pt-3 border-t border-white/10">
+              {inspectedResolved.brandInfo ? (
+                <div>
+                  <div className="text-[11px] text-white/55 mb-2">
+                    Explore {inspectedResolved.brandInfo.brand} products
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={inspectedResolved.brandInfo.websiteUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[38px] px-3 py-1.5 rounded-lg border border-white/18 bg-white/[0.04] hover:bg-white/10 text-xs font-medium text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                    >
+                      <Globe className="w-3.5 h-3.5 text-[#DCF218] shrink-0" />
+                      <span>Official Website</span>
+                      <ExternalLink className="w-3 h-3 text-white/60 shrink-0" />
+                    </a>
+                    {inspectedResolved.brandInfo.instagramUrl && (
+                      <a
+                        href={inspectedResolved.brandInfo.instagramUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[38px] px-3 py-1.5 rounded-lg border border-white/18 bg-white/[0.04] hover:bg-white/10 text-xs font-medium text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                      >
+                        <span>
+                          Instagram{' '}
+                          <span className="text-white/60">
+                            {inspectedResolved.brandInfo.instagramHandle}
+                          </span>
+                        </span>
+                        <ExternalLink className="w-3 h-3 text-white/60 shrink-0" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="text-[11px] text-white/50">
+                  Historic maker · No longer producing modern tour racquets
+                </div>
+              )}
+            </div>
 
             <div className="mt-4 pt-3.5 border-t border-white/10 grid grid-cols-2 gap-2">
               <button
@@ -1087,7 +1202,7 @@ export function RacquetHallView({
               </button>
             </div>
 
-            <div className="p-3 border-b border-white/10">
+            <div className="p-3 border-b border-white/10 space-y-2.5">
               <div className="relative">
                 <Search className="w-4 h-4 text-white/45 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
@@ -1095,16 +1210,50 @@ export function RacquetHallView({
                   autoFocus
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search racquet or era..."
+                  placeholder="Search racquet, brand, or era..."
                   className="w-full min-h-[42px] pl-9 pr-3 py-2 rounded-lg bg-black/40 border border-white/15 text-sm text-white placeholder:text-white/40 focus:outline-none focus:border-[#DCF218]"
                 />
+              </div>
+
+              {/* Interactive Era Filter Tabs: All / New / Vintage */}
+              <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-black/40">
+                {(
+                  [
+                    { id: 'all', label: 'All', count: racquetCounts.all },
+                    { id: 'new', label: 'New', count: racquetCounts.new },
+                    { id: 'vintage', label: 'Vintage', count: racquetCounts.vintage },
+                  ] as const
+                ).map((tab) => {
+                  const isActive = categoryFilter === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setCategoryFilter(tab.id)}
+                      className={`min-h-[36px] px-2 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                        isActive
+                          ? 'bg-[#DCF218] text-[#111715] font-semibold'
+                          : 'text-white/75 hover:text-white hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      {tab.label}{' '}
+                      <span
+                        className={`font-mono text-[11px] tabular-nums ${
+                          isActive ? 'text-[#111715]/75' : 'text-white/45'
+                        }`}
+                      >
+                        ({tab.count})
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
             <div className="flex-1 overflow-y-auto divide-y divide-white/[0.07]">
               {filteredRacquets.length === 0 ? (
                 <div className="px-4 py-8 text-center text-xs text-white/55">
-                  No racquet matched &ldquo;{searchQuery}&rdquo;.
+                  No racquet matched your filter.
                 </div>
               ) : (
                 filteredRacquets.map((racquet) => {
@@ -1138,7 +1287,21 @@ export function RacquetHallView({
                           >
                             {racquet.name}
                           </div>
-                          <div className="text-[11px] text-white/50 truncate">{racquet.era}</div>
+                          <div className="text-[11px] text-white/55 truncate flex items-center gap-1.5">
+                            <span
+                              className={
+                                racquet.category === 'new'
+                                  ? 'text-[#DCF218] font-medium'
+                                  : 'text-[#D8C284] font-medium'
+                              }
+                            >
+                              {racquet.category === 'new' ? 'New' : 'Vintage'}
+                            </span>
+                            <span className="text-white/30" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="truncate">{racquet.era}</span>
+                          </div>
                         </div>
                       </div>
                       <span className="font-mono text-[11px] text-[#DCF218] tabular-nums shrink-0">

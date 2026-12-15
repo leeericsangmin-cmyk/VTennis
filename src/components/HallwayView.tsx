@@ -12,6 +12,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  ExternalLink,
   LayoutGrid,
   Play,
   Search,
@@ -52,6 +53,7 @@ export function HallwayView({
   // Quick Player Finder & Portrait Bio state
   const [showPlayerFinder, setShowPlayerFinder] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [socialFilter, setSocialFilter] = useState<'all' | 'social'>('all');
   const [inspectedChampion, setInspectedChampion] = useState<HallwayChampion | null>(null);
   const [isHoveringPortrait, setIsHoveringPortrait] = useState(false);
 
@@ -104,11 +106,19 @@ export function HallwayView({
     [selfieFormat]
   );
 
+  const championsWithSocialCount = useMemo(
+    () => HALLWAY_CHAMPIONS.filter((c) => c.socials.length > 0).length,
+    []
+  );
+
   const filteredChampions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return HALLWAY_CHAMPIONS;
-    return HALLWAY_CHAMPIONS.filter((c) => c.name.toLowerCase().includes(q));
-  }, [searchQuery]);
+    return HALLWAY_CHAMPIONS.filter((c) => {
+      if (socialFilter === 'social' && c.socials.length === 0) return false;
+      if (!q) return true;
+      return c.name.toLowerCase().includes(q);
+    });
+  }, [searchQuery, socialFilter]);
 
   const goToIndex = useCallback(
     (nextIdx: number, instantJump = false) => {
@@ -501,14 +511,37 @@ export function HallwayView({
             </button>
           </div>
 
-          <div className="mb-2">
+          <div className="mb-2 flex items-center justify-between gap-2 flex-wrap">
             <button
               type="button"
               onClick={() => setInspectedChampion(activeChampion)}
               className="text-[11px] sm:text-xs text-[#D8C284] hover:text-[#F5E4AE] transition-colors text-left cursor-pointer"
             >
-              Click the portrait to learn more about the champion
+              Tap portrait for champion bio
             </button>
+
+            {activeChampion.socials.length > 0 && (
+              <div className="flex items-center gap-2 text-[11px] sm:text-xs shrink-0">
+                {activeChampion.socials.map((social, idx) => (
+                  <span key={social.url} className="inline-flex items-center gap-2">
+                    {idx > 0 && (
+                      <span className="text-white/25" aria-hidden="true">
+                        ·
+                      </span>
+                    )}
+                    <a
+                      href={social.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-white/80 hover:text-[#DCF218] transition-colors whitespace-nowrap"
+                    >
+                      <span>{social.label}</span>
+                      <ExternalLink className="w-2.5 h-2.5 opacity-70 shrink-0" />
+                    </a>
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Interactive Walk Slide Control + Selfie Button */}
@@ -596,7 +629,7 @@ export function HallwayView({
               </button>
             </div>
 
-            <div className="p-3 border-b border-white/10">
+            <div className="p-3 border-b border-white/10 space-y-2.5">
               <div className="relative">
                 <Search className="w-4 h-4 text-white/45 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
@@ -607,6 +640,45 @@ export function HallwayView({
                   placeholder="Search player name..."
                   className="w-full min-h-[42px] pl-9 pr-3 py-2 rounded-lg bg-black/40 border border-white/15 text-sm text-white placeholder:text-white/40 focus:outline-none focus:border-[#DCF218]"
                 />
+              </div>
+
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-black/40">
+                <button
+                  type="button"
+                  onClick={() => setSocialFilter('all')}
+                  className={`min-h-[36px] px-2 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    socialFilter === 'all'
+                      ? 'bg-[#DCF218] text-[#111715] font-semibold'
+                      : 'text-white/75 hover:text-white hover:bg-white/[0.06]'
+                  }`}
+                >
+                  All Champions{' '}
+                  <span
+                    className={`font-mono text-[11px] tabular-nums ${
+                      socialFilter === 'all' ? 'text-[#111715]/75' : 'text-white/45'
+                    }`}
+                  >
+                    ({HALLWAY_CHAMPIONS.length})
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSocialFilter('social')}
+                  className={`min-h-[36px] px-2 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    socialFilter === 'social'
+                      ? 'bg-[#DCF218] text-[#111715] font-semibold'
+                      : 'text-white/75 hover:text-white hover:bg-white/[0.06]'
+                  }`}
+                >
+                  Social Media{' '}
+                  <span
+                    className={`font-mono text-[11px] tabular-nums ${
+                      socialFilter === 'social' ? 'text-[#111715]/75' : 'text-white/45'
+                    }`}
+                  >
+                    ({championsWithSocialCount})
+                  </span>
+                </button>
               </div>
             </div>
 
@@ -630,13 +702,20 @@ export function HallwayView({
                         isCurrent ? 'bg-[#1E4D3B]/45' : 'hover:bg-white/[0.05]'
                       }`}
                     >
-                      <span
-                        className={`text-sm font-medium truncate ${
-                          isCurrent ? 'text-[#DCF218] font-semibold' : 'text-white'
-                        }`}
-                      >
-                        {champ.name}
-                      </span>
+                      <div className="min-w-0 flex items-center gap-2">
+                        <span
+                          className={`text-sm font-medium truncate ${
+                            isCurrent ? 'text-[#DCF218] font-semibold' : 'text-white'
+                          }`}
+                        >
+                          {champ.name}
+                        </span>
+                        {champ.socials.length > 0 && (
+                          <span className="text-[11px] text-[#D8C284] whitespace-nowrap shrink-0">
+                            · Social
+                          </span>
+                        )}
+                      </div>
                       <span className="font-mono text-[11px] text-white/45 tabular-nums shrink-0">
                         #{champ.index + 1}
                       </span>
@@ -792,6 +871,27 @@ export function HallwayView({
             <p className="mt-3 text-sm text-white/85 leading-relaxed">
               {inspectedChampion.bio}
             </p>
+
+            {inspectedChampion.socials.length > 0 && (
+              <div className="mt-3.5 pt-3 border-t border-white/10">
+                <div className="text-[11px] text-white/55 mb-2">Official Social Media</div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {inspectedChampion.socials.map((social) => (
+                    <a
+                      key={social.url}
+                      href={social.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[38px] px-3 py-1.5 rounded-lg border border-white/18 bg-white/[0.04] hover:bg-white/10 text-xs font-medium text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                    >
+                      <span>{social.label}</span>
+                      <span className="text-white/55">{social.handle}</span>
+                      <ExternalLink className="w-3 h-3 text-[#DCF218] shrink-0" />
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="mt-4 pt-3.5 border-t border-white/10 grid grid-cols-2 gap-2">
               <button
