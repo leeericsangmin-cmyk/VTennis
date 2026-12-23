@@ -46,7 +46,7 @@ function createBaseHistoryState(opponentId: string): AppHistoryState {
   return {
     vtennisNav: true,
     depth: 0,
-    screen: 'WELCOME',
+    screen: 'MATCH',
     matchEntrySource: 'newcomer',
     racquetHallNewcomerFlow: false,
     startWithGuide: false,
@@ -59,7 +59,7 @@ export default function App() {
   const [killSwitchStatus, setKillSwitchStatus] = useState<KillSwitchStatus>(
     getInitialKillSwitchStatus
   );
-  const [screen, setScreen] = useState<AppScreen>('WELCOME');
+  const [screen, setScreen] = useState<AppScreen>('MATCH');
   const [selectedOpponent, setSelectedOpponent] = useState<AIOpponentProfile>(AI_OPPONENTS[0]);
   const [selectedRacquetId, setSelectedRacquetId] = useState<string | null>(() =>
     readSavedRacquetId()
@@ -96,7 +96,7 @@ export default function App() {
     }
   }, []);
 
-  // Sync mobile hardware/browser Back button with in-app page stack (WELCOME stays at depth 0 so Back exits from there)
+  // Sync mobile hardware/browser Back button with in-app page stack (initial MATCH start screen stays at depth 0 so Back exits from there)
   useEffect(() => {
     if (typeof window === 'undefined' || !window.history) return;
 
@@ -174,13 +174,14 @@ export default function App() {
 
   const navigateBackToWelcome = useCallback(() => {
     if (historySupportedRef.current && historyDepthRef.current > 0) {
-      window.history.go(-historyDepthRef.current);
-      return;
+      const prevEntry = navStackRef.current[historyDepthRef.current - 1];
+      if (prevEntry && prevEntry.screen === 'WELCOME') {
+        window.history.back();
+        return;
+      }
     }
-    const base = createBaseHistoryState(currentNavRef.current.selectedOpponentId);
-    navStackRef.current = [base];
-    applyNavSnapshot(base);
-  }, [applyNavSnapshot]);
+    navigateTo({ screen: 'WELCOME' });
+  }, [navigateTo]);
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -302,11 +303,6 @@ export default function App() {
         : matchEntrySource === 'racquet_hall'
           ? 'RACQUET_HALL'
           : 'WELCOME';
-
-    if (targetScreen === 'WELCOME') {
-      navigateBackToWelcome();
-      return;
-    }
 
     if (historySupportedRef.current && historyDepthRef.current > 0) {
       const prevEntry = navStackRef.current[historyDepthRef.current - 1];

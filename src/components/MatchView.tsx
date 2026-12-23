@@ -4984,7 +4984,7 @@ export function MatchView({
                 onClick={beginPreMatchGreeting}
                 className="flex-1 min-h-[44px] px-4 py-2 text-sm font-semibold bg-[#DCF218] text-[#111715] hover:bg-[#cde312] rounded-md transition-colors whitespace-nowrap cursor-pointer"
               >
-                Start Game
+                Ready to Try
               </button>
               <button
                 type="button"
